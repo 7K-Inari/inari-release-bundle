@@ -110,6 +110,11 @@ spec:
                   key: identities
             - name: INARI_PLAN_LIMITS_PROVIDER
               value: "keycloak"
+            - name: INARI_AUDIT_SERVICE_IDENTITIES
+              valueFrom:
+                secretKeyRef:
+                  name: inari-audit-service
+                  key: identities
           extraVolumes:
             - name: git-root
               persistentVolumeClaim:
