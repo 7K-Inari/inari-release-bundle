@@ -34,7 +34,7 @@ spec:
           # Ready=3 after this GitOps topology change; never test on one node.
           instances: 3
           storageClass: longhorn-hdd-no-backup
-          storageSize: 5Gi
+          storageSize: 10Gi
           auth:
             # Synced from Vault (inari-e2e/database) by env-extras.
             existingSecret: inari-db
