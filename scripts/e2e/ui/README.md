@@ -12,12 +12,11 @@ the seed step (`scripts/e2e/seed`). Replaces the former
 scripts/e2e/ui/
 ├── playwright.config.ts        # local defaults (list reporter, no retries)
 ├── playwright.config.ci.ts     # CI: retries 2, workers 1, screenshot/video/trace on failure,
-│                               #   JUnit + HTML + JSON (+ ReportPortal when RP_* envs are set)
-├── quarantine-issues.mjs       # NIGHTLY ONLY: ReportPortal-fed quarantine pipeline — files/dedupes
-│                             #   `e2e-flake` issues for tests unstable in 2+ nightly launches within
-│                             #   7 days, enforces the 14/30-day expiry policy, maintains the pinned
-│                             #   [quarantine-budget] issue (docs/e2e/test-taxonomy.md §4)
-├── quarantine-issues.test.mjs  # unit tests (node --test) for the classification/dedupe/expiry logic
+│                               #   portable JUnit + HTML + JSON archived to S3
+├── quarantine-issues.mjs       # NIGHTLY ONLY: GitHub-only 14/30-day expiry and pinned
+│                             #   [quarantine-budget] automation; maintainers file/dedupe
+│                             #   e2e-flake issues with Argo/S3 evidence links
+├── quarantine-issues.test.mjs  # unit tests (node --test) for expiry and budget policy
 ├── fixtures/
 │   ├── auth.ts                 # persona registry (5 personas) + KC two-step login helper
 │   ├── auth.setup.ts           # setup project: saves .auth/<persona>.json for every persona
@@ -154,8 +153,8 @@ defaults — single origin in kind required the (deleted) ui-proxy, so point
 ## Visual regression and accessibility (nightly-only)
 
 `specs/visual/` and `specs/a11y/` use the shared live-page registry in
-`fixtures/key-pages.ts`. Both layers carry **`@p2`**, so the existing release,
-edge, upgrade, and smoke filters exclude them while the nightly's
+`fixtures/key-pages.ts`. Both layers carry **`@p2`**, so the release,
+upgrade, and smoke filters exclude them while the nightly's
 `@p0|@p1|@p2` selection includes them in the existing two Playwright shards.
 There is no separate workflow leg or release gate.
 
@@ -240,7 +239,7 @@ bug).
 3. **Tags.** Priority tags `@p0`/`@p1`/`@p2`, suite tags like `@smoke`, and
    `@quarantine` for known-flaky specs. The release gate greps `@p0` and
    inverts `@quarantine` (a quarantined test NEVER blocks a release); the
-   nightly (Argo CronWorkflow `e2e-nightly`) runs the full `@p0|@p1|@p2` set
+   nightly (GitHub schedule → Argo `e2e-nightly`) runs the full `@p0|@p1|@p2` set
    including `@quarantine`. Flake → issue → quarantine lifecycle: see
    "Flakiness containment" in `scripts/e2e/README.md`.
 4. **Personas are fixed, spec objects are unique.** Never mutate the role

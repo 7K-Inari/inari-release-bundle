@@ -41,17 +41,22 @@ jobs:
 
       - name: Resolve inputs
         id: in
+        env:
+          RAW_CHART: ${{ github.event_name == 'workflow_dispatch' && inputs.chart || github.event.client_payload.chart }}
+          RAW_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.client_payload.version }}
         run: |
-          chart="${{ github.event_name == 'workflow_dispatch' && inputs.chart || github.event.client_payload.chart }}"
-          version="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.client_payload.version }}"
-          version="${version#v}"
+          chart="$RAW_CHART"
+          version="${RAW_VERSION#v}"
           case "$chart" in
             inari-server|inari-console) ;;
             *) echo "::error::unknown chart '$chart' (expected inari-server or inari-console)"; exit 1 ;;
           esac
-          echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::bad version '$version'"; exit 1; }
-          echo "chart=$chart" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "$version" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+            || { echo "::error::bad version '$version' (expected stable X.Y.Z; components never emit RCs)"; exit 1; }
+          {
+            echo "chart=$chart"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Bump appVersion (+ bundle.tag for inari-console)
         id: bump

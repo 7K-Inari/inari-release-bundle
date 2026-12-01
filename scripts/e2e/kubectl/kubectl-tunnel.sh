@@ -19,17 +19,19 @@
 #   - max-lifetime reaper: a tiny INARI_KUBEPROXY_MAX_TUNNEL_LIFETIME cuts a
 #     long-lived watch with the max_lifetime close reason.
 #
-# Prereqs: docker, kubectl, jq, curl, openssl, and sibling checkouts of
-# inari-server and inari-agent. Env: NETWORK, KEEP, INARI_SERVER_DIR,
-# INARI_AGENT_DIR, KC_IMAGE, APISERVER_IMAGE, ETCD_IMAGE, PG_IMAGE,
-# OPENFGA_IMAGE.
+# Prereqs: docker, kubectl, jq, curl, openssl. Workflow runs set both
+# KUBEPROXY_SOURCE_IMAGE and AGENT_SOURCE_IMAGE to exact tag@digest references.
+# Local source builds additionally need sibling checkouts and ALLOW_SOURCE_BUILD=1.
+# Env: NETWORK, KEEP, INARI_SERVER_DIR, INARI_AGENT_DIR, KC_IMAGE,
+# APISERVER_IMAGE, ETCD_IMAGE, PG_IMAGE, OPENFGA_IMAGE.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INARI_SERVER_DIR="${INARI_SERVER_DIR:-$SCRIPT_DIR/../../../../inari-server}"
 INARI_AGENT_DIR="${INARI_AGENT_DIR:-$SCRIPT_DIR/../../../../inari-agent}"
-[ -d "$INARI_SERVER_DIR/cmd/inari-kubeproxy" ] || { echo "inari-server checkout not found at $INARI_SERVER_DIR (set INARI_SERVER_DIR)" >&2; exit 1; }
-[ -d "$INARI_AGENT_DIR/cmd/inari-tunnel-agent" ] || { echo "inari-agent checkout not found at $INARI_AGENT_DIR (set INARI_AGENT_DIR)" >&2; exit 1; }
+KUBEPROXY_SOURCE_IMAGE="${KUBEPROXY_SOURCE_IMAGE:-}"
+AGENT_SOURCE_IMAGE="${AGENT_SOURCE_IMAGE:-}"
+ALLOW_SOURCE_BUILD="${ALLOW_SOURCE_BUILD:-0}"
 
 NETWORK="${NETWORK:-inari-tunnel-e2e}"
 KC_IMAGE="${KC_IMAGE:-quay.io/keycloak/keycloak:26.0}"
@@ -159,12 +161,27 @@ cat <<EOF
 EOF
 } > "$WORKDIR_E2E/authn.yaml"
 
-# --- 1. build component images from sibling checkouts -----------------------
-log "building $KUBEPROXY_IMAGE from $INARI_SERVER_DIR"
-docker build -q --target kubeproxy -t "$KUBEPROXY_IMAGE" \
-  -f "$INARI_SERVER_DIR/deploy/docker/Dockerfile" "$INARI_SERVER_DIR" >/dev/null
-log "building $AGENT_IMAGE from $INARI_AGENT_DIR"
-docker build -q -t "$AGENT_IMAGE" "$INARI_AGENT_DIR" >/dev/null
+# --- 1. materialize the selected component images ---------------------------
+if [ -n "$KUBEPROXY_SOURCE_IMAGE" ] || [ -n "$AGENT_SOURCE_IMAGE" ]; then
+  [ -n "$KUBEPROXY_SOURCE_IMAGE" ] && [ -n "$AGENT_SOURCE_IMAGE" ] \
+    || die "KUBEPROXY_SOURCE_IMAGE and AGENT_SOURCE_IMAGE must be set together"
+  log "pulling immutable kubeproxy $KUBEPROXY_SOURCE_IMAGE"
+  docker pull "$KUBEPROXY_SOURCE_IMAGE" >/dev/null
+  docker tag "$KUBEPROXY_SOURCE_IMAGE" "$KUBEPROXY_IMAGE"
+  log "pulling immutable agent $AGENT_SOURCE_IMAGE"
+  docker pull "$AGENT_SOURCE_IMAGE" >/dev/null
+  docker tag "$AGENT_SOURCE_IMAGE" "$AGENT_IMAGE"
+elif [ "$ALLOW_SOURCE_BUILD" = 1 ]; then
+  [ -d "$INARI_SERVER_DIR/cmd/inari-kubeproxy" ] || die "inari-server checkout not found at $INARI_SERVER_DIR"
+  [ -d "$INARI_AGENT_DIR/cmd/inari-tunnel-agent" ] || die "inari-agent checkout not found at $INARI_AGENT_DIR"
+  log "building $KUBEPROXY_IMAGE from $INARI_SERVER_DIR (explicit local source-build mode)"
+  docker build -q --target kubeproxy -t "$KUBEPROXY_IMAGE" \
+    -f "$INARI_SERVER_DIR/deploy/docker/Dockerfile" "$INARI_SERVER_DIR" >/dev/null
+  log "building $AGENT_IMAGE from $INARI_AGENT_DIR (explicit local source-build mode)"
+  docker build -q -t "$AGENT_IMAGE" "$INARI_AGENT_DIR" >/dev/null
+else
+  die "set both digest-pinned SOURCE_IMAGE values, or ALLOW_SOURCE_BUILD=1 for an explicit local build"
+fi
 
 # --- 2. containers -----------------------------------------------------------
 SUBNET=172.31.78.0/24

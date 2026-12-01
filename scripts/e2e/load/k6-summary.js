@@ -2,7 +2,7 @@
 // Pinned 2026-11-07 for the e2e load suite (W7) — avoids a runtime egress to
 // jslib.k6.io from runner pods. Its jUnit() emits one plain pass/fail
 // <testcase> per THRESHOLD (no time attributes, no <skipped/>), which the
-// ReportPortal import path tolerates by construction (PRs #145/#147).
+// Portable JUnit consumers tolerate this shape by construction (PRs #145/#147).
 // Layout note: this file is mounted FLAT next to the scenario scripts via
 // the script ConfigMap (ConfigMap keys cannot contain slashes) — keep all
 // imports in this directory relative and flat.

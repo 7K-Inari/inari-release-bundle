@@ -607,7 +607,9 @@ metadata:
 rules:
   - apiGroups: ["argoproj.io"]
     resources: ["workflows"]
-    verbs: ["create", "get", "list", "watch"]
+    # update/patch allow argo stop only for same-PR supersession; this SA has
+    # no cluster workload permissions and remains namespace-scoped.
+    verbs: ["create", "get", "list", "watch", "update", "patch"]
   - apiGroups: ["argoproj.io"]
     resources: ["workflowtemplates"]
     verbs: ["get"]

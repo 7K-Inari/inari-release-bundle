@@ -22,7 +22,7 @@ spec:
     cleanup: 30s
   # Assert-only suite: nothing to clean up (the HTTP probes are --rm pods).
   skipDelete: true
-  # JUnit XML (one testcase per Test) for later ReportPortal ingestion
+  # JUnit XML (one testcase per Test) for portable S3 evidence
   # (plan §3.4). The report lands in CWD unless --report-path is given;
   # the bash wrappers point it at scripts/e2e/chainsaw/reports/.
   reportFormat: XML

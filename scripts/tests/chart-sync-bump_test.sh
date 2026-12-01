@@ -45,7 +45,7 @@ image:
   tag: should-not-change
 EOF
 
-cd "$sandbox"
+cd "$sandbox" || exit 1
 
 # --- case 1: bump server appVersion ----------------------------------------
 out="$(bash "$script" inari-server 3.1.0)"
@@ -64,6 +64,12 @@ check "console appVersion bumped (v stripped)" "appVersion: 2.5.0" "$(grep '^app
 check "console bundle.tag bumped" "  tag: 2.5.0" "$(sed -n '/^bundle:/,/^[a-z]/p' charts/inari-console/values.yaml | grep '^  tag:')"
 check "console image.tag untouched" "  tag: should-not-change" "$(grep -A1 '^image:' charts/inari-console/values.yaml | grep 'tag:')"
 
+# --- component RCs and every other non-stable channel are rejected ----------
+for bad in 3.2.0-rc.1 3.2.0-rc.10 3.2.0-rc.0 3.2.0-rc.01 3.2.0-rc 3.2.0-beta.1 03.2.0 edge main-abc latest; do
+  bash "$script" inari-server "$bad" 2>/dev/null
+  check "bad channel/version $bad exits 1" "1" "$?"
+done
+
 # --- case 4: unknown chart rejected -----------------------------------------
 bash "$script" inari-platform 1.0.0 2>/dev/null
 check "unknown chart exits 1" "1" "$?"
@@ -75,10 +81,10 @@ bash "$script" inari-server '3.1.0; rm -rf /' 2>/dev/null
 check "injection-ish version exits 1" "1" "$?"
 
 # --- case 6: missing Chart.yaml rejected ------------------------------------
-mkdir -p "$sandbox/empty" && cd "$sandbox/empty"
+mkdir -p "$sandbox/empty" && cd "$sandbox/empty" || exit 1
 bash "$script" inari-server 3.1.0 2>/dev/null
 check "missing Chart.yaml exits 1" "1" "$?"
-cd "$sandbox"
+cd "$sandbox" || exit 1
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

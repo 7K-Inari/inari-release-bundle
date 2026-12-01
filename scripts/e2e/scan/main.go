@@ -93,7 +93,7 @@ func run(getenv func(string) string, stdout io.Writer) int {
 	}
 
 	client := NewClient(
-		// In-cluster service DNS (exit-handler RP_ENDPOINT precedent): the
+		// In-cluster service DNS keeps the scan gate independent of external gateways: the
 		// release gate never depends on the public gateway/DNS/TLS path.
 		// Harbor core serves /api/v2.0, reverse-proxies /v2/, and hosts
 		// /service/token. Env overrides exist for out-of-cluster debugging.

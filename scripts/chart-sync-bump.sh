@@ -5,7 +5,7 @@
 #
 # Usage: scripts/chart-sync-bump.sh <chart> <version>   (run from repo root)
 #   <chart>    inari-server or inari-console
-#   <version>  X.Y.Z (a leading "v" is stripped)
+#   <version>  stable X.Y.Z (a leading "v" is stripped). Components never emit RCs.
 #
 # Prints "changed=true|false"; also appends changed=... to $GITHUB_OUTPUT
 # when that variable is set (GitHub Actions).
@@ -24,8 +24,8 @@ case "$chart" in
   inari-server|inari-console) ;;
   *) echo "chart-sync-bump: unknown chart '$chart' (expected inari-server or inari-console)" >&2; exit 1 ;;
 esac
-echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
-  || { echo "chart-sync-bump: bad version '$version' (expected X.Y.Z)" >&2; exit 1; }
+echo "$version" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+  || { echo "chart-sync-bump: bad version '$version' (expected stable X.Y.Z; components never emit RCs)" >&2; exit 1; }
 
 chart_yaml="charts/$chart/Chart.yaml"
 [ -f "$chart_yaml" ] || { echo "chart-sync-bump: no Chart.yaml at charts/$chart" >&2; exit 1; }

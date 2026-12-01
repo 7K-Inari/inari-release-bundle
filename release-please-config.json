@@ -1,5 +1,8 @@
 {
   "separate-pull-requests": false,
+  "versioning": "prerelease",
+  "prerelease": false,
+  "always-update": true,
   "bump-minor-pre-major": true,
   "include-component-in-tag": true,
   "include-v-in-tag": false,
@@ -7,21 +10,25 @@
   "packages": {
     "charts/inari-platform": {
       "release-type": "helm",
+      "prerelease-type": "rc.1",
       "component": "inari-platform",
       "changelog-path": "CHANGELOG.md"
     },
     "charts/inari-server": {
       "release-type": "helm",
+      "prerelease-type": "rc.1",
       "component": "inari-server",
       "changelog-path": "CHANGELOG.md"
     },
     "charts/inari-console": {
       "release-type": "helm",
+      "prerelease-type": "rc.1",
       "component": "inari-console",
       "changelog-path": "CHANGELOG.md"
     },
     "charts/inari-platform-graphs": {
       "release-type": "helm",
+      "prerelease-type": "rc.1",
       "component": "inari-platform-graphs",
       "changelog-path": "CHANGELOG.md"
     }

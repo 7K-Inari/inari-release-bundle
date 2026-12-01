@@ -48,5 +48,6 @@ jobs:
       - if: steps.gate.outputs.skip != 'true'
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # Ensure generated Release PR updates trigger release-e2e.yaml.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           skip-github-release: true

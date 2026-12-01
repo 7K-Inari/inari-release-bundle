@@ -9,7 +9,7 @@
 # Documented deviations from the plan/contract (coordinator rulings
 # 2026-11-05/06):
 # - Q3: agent-image="build" is unsupported on the Argo path (no in-cluster
-#   image builds); the agent repo publishes a moving "edge" image instead.
+#   image builds); every run supplies an exact published image and chart digest.
 # - Q5: HA is an ENV-WIDE flip (env-prep scales the server to 2 replicas +
 #   redis cache; NATS stays permanently 3-node with R=3 streams — topology
 #   conversion/remapping is unsafe, the 2026-11-07/10/11 nightlies died on it)
@@ -57,7 +57,6 @@
 #
 # Semaphore: one permit (ConfigMap e2e-env-lock, see semaphore-e2e-env-lock.yaml)
 # serializes ALL modes against the single env (plan §5.6). onExit imports every
-# suite's JUnit into ReportPortal unconditionally — aborted/failed runs still
 # report (hard rule 8/10; importer in the exit-handler template, W4).
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
@@ -83,29 +82,61 @@ spec:
     parameters:
       # Release contract (plan §3.1) — thin GHA wrappers pass -p only.
       - name: mode
-        value: edge
-        enum: ["release", "edge", "nightly", "weekly", "smoke", "upgrade"]
+        value: release
+        enum: ["release", "nightly", "weekly", "smoke", "upgrade"]
       - name: ha
         value: "false"
         enum: ["true", "false"]
+      - name: candidate-channel
+        # Bundle chart channel only. Every component remains an exact stable release.
+        value: rc
+        enum: ["rc", "stable"]
+      - name: candidate-id
+        value: ""
+      - name: candidate-lock-hash
+        value: ""
+      - name: candidate-json
+        value: ""
       - name: charts-ref
-        # Bundle repo ref under test: branch, tag, or PR head SHA (release
-        # PRs submit their head SHA — the candidate charts come from it).
-        value: main
+        # Full bundle commit under test (PR head or published RC tag commit).
+        value: ""
       - name: server-image
-        # Unprefixed ghcr tag (1.8.0 | edge), pulled via Harbor ghcr-proxy.
-        value: edge
+        # Exact unprefixed stable component tag; deployment adds the digest.
+        value: ""
       - name: console-image
-        value: edge
+        value: ""
       - name: agent-image
-        value: edge
+        value: ""
       - name: server-src-ref
-        # inari-server ref for the api-schema driver checkout + the HA
-        # migrations dir (hard rules 8/9).
-        value: main
+        # Full inari-server commit for source-based legs.
+        value: ""
+      - name: server-src-tag
+        value: ""
+      - name: agent-src-ref
+        value: ""
+      - name: agent-src-tag
+        value: ""
+      - name: console-src-ref
+        value: ""
+      - name: console-src-tag
+        value: ""
+      - name: server-image-digest
+        value: ""
+      - name: kubeproxy-image-digest
+        value: ""
+      - name: openapi-digest
+        value: ""
+      - name: console-image-digest
+        value: ""
+      - name: agent-image-digest
+        value: ""
+      - name: agent-chart-version
+        value: ""
+      - name: agent-chart-digest
+        value: ""
       - name: cosign-verify
-        value: "false"
-        enum: ["true", "false"]
+        value: "true"
+        enum: ["true"]
       - name: scan-critical-threshold
         # Release-mode Harbor/Trivy scan gate (W6): a candidate image fails
         # when its Critical CVE count EXCEEDS this. CVE allowlists are
@@ -136,18 +167,15 @@ spec:
         # negative-control is never selected by all and fails by design.
         value: all
         enum: ["all", "cnpg-primary-delete", "keycloak-latency", "nats-outage", "openfga-latency", "server-pod-delete", "negative-control"]
-      - name: reportportal-launch
-        # Empty → resolve computes "<mode>-<workflow uid>".
+      # --- upgrade mode only (W5): explicit previous-stable baseline -------
+      - name: upgrade-from-server-ref
         value: ""
-      # --- upgrade mode only (W5) -------------------------------------------
+      - name: upgrade-from-console-ref
+        value: ""
       - name: upgrade-from-server-image
-        # "auto" = resolve-previous picks the latest stable (chart release
-        # appVersion, or the latest stable ghcr image while no stable server
-        # chart exists). An explicit tag pins the previous baseline —
-        # acceptance drills and debugging.
-        value: auto
+        value: ""
       - name: upgrade-from-console-image
-        value: auto
+        value: ""
       - name: upgrade-drill-pause-minutes
         # "0" = no pause. Any other integer suspends the run that many
         # minutes between upgrade-fixture and the candidate env-prep — a
@@ -238,8 +266,12 @@ spec:
                   value: "{{workflow.parameters.charts-ref}}"
                 - name: server-image
                   value: "{{workflow.parameters.server-image}}"
+                - name: server-image-digest
+                  value: "{{workflow.parameters.server-image-digest}}"
                 - name: console-image
                   value: "{{workflow.parameters.console-image}}"
+                - name: console-image-digest
+                  value: "{{workflow.parameters.console-image-digest}}"
                 - name: ha
                   value: "{{workflow.parameters.ha}}"
           - name: seed
@@ -275,7 +307,6 @@ spec:
                 - name: shard-safe
                   value: "{{item.safe}}"
             withParam: '[{"shard":"1/2","safe":"1-2"},{"shard":"2/2","safe":"2-2"}]'
-          # Gate-only today (plan §5.4); its ReportPortal launch carries p0.
           - name: apischema
             template: apischema
             depends: seed
@@ -377,7 +408,6 @@ spec:
     # -------------------------------------------------------------- resolve
     # Validates the parameter contract (release ⇒ cosign ON, quarantined
     # excluded, image tag ↔ git tag consistency), writes the run-metadata
-    # ConfigMap, computes the ReportPortal launch name.
     - name: resolve
       activeDeadlineSeconds: 300
       script:
@@ -390,59 +420,120 @@ spec:
             value: "{{workflow.parameters.cosign-verify}}"
           - name: QUAR
             value: "{{workflow.parameters.include-quarantined}}"
+          - name: CHANNEL
+            value: "{{workflow.parameters.candidate-channel}}"
+          - name: CANDIDATE_ID
+            value: "{{workflow.parameters.candidate-id}}"
+          - name: CANDIDATE_JSON
+            value: "{{workflow.parameters.candidate-json}}"
           - name: SERVER_IMAGE
             value: "{{workflow.parameters.server-image}}"
+          - name: CONSOLE_IMAGE
+            value: "{{workflow.parameters.console-image}}"
+          - name: AGENT_IMAGE
+            value: "{{workflow.parameters.agent-image}}"
           - name: SERVER_SRC_REF
             value: "{{workflow.parameters.server-src-ref}}"
-          - name: RP_LAUNCH_PARAM
-            value: "{{workflow.parameters.reportportal-launch}}"
+          - name: AGENT_SRC_REF
+            value: "{{workflow.parameters.agent-src-ref}}"
+          - name: CONSOLE_SRC_REF
+            value: "{{workflow.parameters.console-src-ref}}"
           - name: UPGRADE_FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
           - name: UPGRADE_FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
         source: |
           set -eu
-          echo "mode=$MODE ha={{workflow.parameters.ha}} charts-ref={{workflow.parameters.charts-ref}}"
-          echo "images: server=$SERVER_IMAGE console={{workflow.parameters.console-image}} agent={{workflow.parameters.agent-image}}"
-          echo "server-src-ref=$SERVER_SRC_REF cosign=$COSIGN include-quarantined=$QUAR"
-
-          if [ "$MODE" = "release" ]; then
-            # Hard rule 5: the release gate tests exactly the candidate set.
-            [ "$COSIGN" = "true" ] || { echo "release mode requires cosign-verify=true" >&2; exit 1; }
-            [ "$QUAR" = "false" ] || { echo "release mode never runs quarantined tests" >&2; exit 1; }
-            echo "$SERVER_IMAGE" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
-              || { echo "release mode needs a version-tagged server image (got $SERVER_IMAGE)" >&2; exit 1; }
-            # ghcr tags are unprefixed, git tags v-prefixed (release-e2e.yaml convention).
-            [ "$SERVER_SRC_REF" = "v$SERVER_IMAGE" ] \
-              || { echo "release mode: server-src-ref must be v$SERVER_IMAGE (got $SERVER_SRC_REF)" >&2; exit 1; }
+          command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
+          echo "candidate=$CANDIDATE_ID channel=$CHANNEL mode=$MODE"
+          [ "$COSIGN" = "true" ] || { echo "all candidate modes require cosign-verify=true" >&2; exit 1; }
+          [ -n "$CANDIDATE_ID" ] && [ -n "$CANDIDATE_JSON" ] || { echo "candidate evidence is required" >&2; exit 1; }
+          stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          # Only bundle charts have an RC channel. Every component artifact is
+          # an explicit stable release in both RC and stable bundle modes.
+          for version in "$SERVER_IMAGE" "$CONSOLE_IMAGE" "$AGENT_IMAGE"; do
+            echo "$version" | grep -qE "$stable" || { echo "component versions must be stable X.Y.Z (got $version)" >&2; exit 1; }
+          done
+          for sha in "{{workflow.parameters.charts-ref}}" "$SERVER_SRC_REF" "$AGENT_SRC_REF" "$CONSOLE_SRC_REF"; do
+            echo "$sha" | grep -qE '^[a-f0-9]{40}$' || { echo "candidate source refs must be full commits" >&2; exit 1; }
+          done
+          CANDIDATE_JSON=$(printf %s "$CANDIDATE_JSON" | jq -c \
+            '.runContext.argo = {workflowName: "{{workflow.name}}", workflowUid: "{{workflow.uid}}", s3Prefix: "e2e/{{workflow.uid}}/"}')
+          printf %s "$CANDIDATE_JSON" | jq -e \
+            --arg id "$CANDIDATE_ID" \
+            --arg channel "$CHANNEL" --arg stable "$stable" \
+            --arg lockhash "{{workflow.parameters.candidate-lock-hash}}" \
+            --arg bundle "{{workflow.parameters.charts-ref}}" \
+            --arg server "$SERVER_IMAGE" --arg serversha "$SERVER_SRC_REF" \
+            --arg serverdigest "{{workflow.parameters.server-image-digest}}" \
+            --arg agent "$AGENT_IMAGE" --arg agentsha "$AGENT_SRC_REF" \
+            --arg agentdigest "{{workflow.parameters.agent-image-digest}}" \
+            --arg chart "{{workflow.parameters.agent-chart-version}}" \
+            --arg chartdigest "{{workflow.parameters.agent-chart-digest}}" \
+            --arg console "$CONSOLE_IMAGE" --arg consolesha "$CONSOLE_SRC_REF" \
+            --arg consoledigest "{{workflow.parameters.console-image-digest}}" \
+            '.candidateId == $id and .channel == $channel and .componentChannel == "stable" and
+             .lockHash == $lockhash and .bundle.sourceSha == $bundle and
+             .server.version == $server and .server.sourceTag == ("v" + $server) and .server.sourceSha == $serversha and .server.imageDigest == $serverdigest and
+             .agent.version == $agent and .agent.sourceTag == ("v" + $agent) and .agent.sourceSha == $agentsha and .agent.imageDigest == $agentdigest and
+             .agent.chartVersion == $chart and .agent.chartDigest == $chartdigest and
+             .console.version == $console and .console.sourceTag == ("v" + $console) and .console.sourceSha == $consolesha and .console.bundleDigest == $consoledigest and
+             (.console.serverContract | test($stable))' >/dev/null \
+            || { echo "flattened parameters do not match candidate JSON" >&2; exit 1; }
+          [ "$AGENT_IMAGE" = "{{workflow.parameters.agent-chart-version}}" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
+          if [ "$MODE" = release ] || [ "$MODE" = upgrade ]; then
+            [ "$QUAR" = "false" ] || { echo "$MODE mode never runs quarantined tests" >&2; exit 1; }
           fi
-
-          if [ "$MODE" = "upgrade" ]; then
-            # The upgrade leg re-runs the GATE selection on the upgraded
-            # stack (taxonomy §3) — quarantined tests never join it.
-            [ "$QUAR" = "false" ] || { echo "upgrade mode never runs quarantined tests" >&2; exit 1; }
-            echo "upgrade leg: previous baseline server=$UPGRADE_FROM_SERVER console=$UPGRADE_FROM_CONSOLE drill-pause={{workflow.parameters.upgrade-drill-pause-minutes}}m"
+          if [ "$MODE" != release ] && [ "$MODE" != smoke ]; then
+            [ "$CHANNEL" = rc ] || { echo "$MODE mode requires an RC candidate" >&2; exit 1; }
           fi
-
+          if [ "$MODE" = upgrade ]; then
+            [ -n "{{workflow.parameters.upgrade-from-server-ref}}" ] && [ -n "{{workflow.parameters.upgrade-from-console-ref}}" ] || { echo "upgrade requires explicit previous chart refs" >&2; exit 1; }
+            echo "$UPGRADE_FROM_SERVER" | grep -qE "$stable" || { echo "upgrade server baseline must be stable" >&2; exit 1; }
+            echo "$UPGRADE_FROM_CONSOLE" | grep -qE "$stable" || { echo "upgrade console baseline must be stable" >&2; exit 1; }
+          fi
           RUN_ID="{{workflow.uid}}"
-          RP_LAUNCH="$RP_LAUNCH_PARAM"
-          [ -n "$RP_LAUNCH" ] || RP_LAUNCH="$MODE-$RUN_ID"
-          # The exit-handler recomputes this same value from the workflow
-          # parameters — it is the single source (no output wiring).
-
-          # Run metadata for later inspection/janitor correlation (plan §5.1).
+          mkdir -p /artifacts/out
+          printf '%s\n' "$CANDIDATE_JSON" > /artifacts/out/candidate.json
           kubectl -n inari-e2e create configmap "e2e-run-$(echo "$RUN_ID" | cut -c1-8)" \
             --from-literal=mode="$MODE" \
             --from-literal=run-id="$RUN_ID" \
+            --from-literal=candidate-id="$CANDIDATE_ID" \
+            --from-literal=candidate-lock-hash="{{workflow.parameters.candidate-lock-hash}}" \
+            --from-literal=candidate-json="$CANDIDATE_JSON" \
             --from-literal=charts-ref="{{workflow.parameters.charts-ref}}" \
             --from-literal=server-image="$SERVER_IMAGE" \
-            --from-literal=console-image="{{workflow.parameters.console-image}}" \
-            --from-literal=agent-image="{{workflow.parameters.agent-image}}" \
+            --from-literal=server-image-digest="{{workflow.parameters.server-image-digest}}" \
+            --from-literal=console-image="$CONSOLE_IMAGE" \
+            --from-literal=console-image-digest="{{workflow.parameters.console-image-digest}}" \
+            --from-literal=agent-image="$AGENT_IMAGE" \
+            --from-literal=agent-image-digest="{{workflow.parameters.agent-image-digest}}" \
+            --from-literal=agent-chart-version="{{workflow.parameters.agent-chart-version}}" \
+            --from-literal=agent-chart-digest="{{workflow.parameters.agent-chart-digest}}" \
             --from-literal=server-src-ref="$SERVER_SRC_REF" \
+            --from-literal=agent-src-ref="$AGENT_SRC_REF" \
+            --from-literal=console-src-ref="$CONSOLE_SRC_REF" \
             --from-literal=upgrade-from-server-image="$UPGRADE_FROM_SERVER" \
-            --from-literal=upgrade-from-console-image="$UPGRADE_FROM_CONSOLE" \
-            --from-literal=reportportal-launch="$RP_LAUNCH"
-          echo "run metadata written; rp-launch=$RP_LAUNCH"
+            --from-literal=upgrade-from-console-image="$UPGRADE_FROM_CONSOLE"
+          echo "immutable run metadata written"
+      outputs:
+        artifacts:
+          - name: candidate-json
+            path: /artifacts/out/candidate.json
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret:
+                name: argo-workflows-s3-credentials
+                key: ACCESS_KEY_ID
+              secretKeySecret:
+                name: argo-workflows-s3-credentials
+                key: ACCESS_SECRET_KEY
+              key: e2e/{{workflow.uid}}/candidate.json
 
     # ------------------------------------------------------- resolve-previous
     # Upgrade mode only: resolves the PREVIOUS stable artifact set.
@@ -463,73 +554,24 @@ spec:
         image: alpine/k8s:1.35.10
         command: [sh]
         env:
-          - name: CHARTS_REF
-            value: "{{workflow.parameters.charts-ref}}"
+          - name: FROM_SERVER_REF
+            value: "{{workflow.parameters.upgrade-from-server-ref}}"
+          - name: FROM_CONSOLE_REF
+            value: "{{workflow.parameters.upgrade-from-console-ref}}"
           - name: FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
           - name: FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
         source: |
           set -eu
-          command -v git >/dev/null 2>&1 || apk add --no-cache git >/dev/null
-          command -v jq >/dev/null 2>&1 || apk add --no-cache jq curl >/dev/null
-
-          REPO=https://github.com/7K-Inari/inari-release-bundle.git
-
-          # Latest strict-semver release tag for a chart ("" when none).
-          latest_chart_tag() {
-            git ls-remote --tags "$REPO" "$1-v[0-9]*" \
-              | grep -oE "refs/tags/$1-v[0-9]+\.[0-9]+\.[0-9]+$" \
-              | sed 's#refs/tags/##' | sort -V | tail -1 || true
-          }
-
-          # Latest strict-semver image tag on ghcr (public packages,
-          # anonymous token flow; n=1000 — the unpaginated list truncates at
-          # exactly 100, live-verified). $1 = repo path, $2 = tag prefix
-          # ("" for server/console, "v" for agent).
-          latest_image_tag() {
-            tok=$(curl -s "https://ghcr.io/token?scope=repository:$1:pull" | jq -r .token)
-            curl -sf -H "Authorization: Bearer $tok" "https://ghcr.io/v2/$1/tags/list?n=1000" \
-              | jq -r '.tags[]' | grep -E "^$2[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -1
-          }
-
-          # appVersion of charts/$2 at git tag $1 ("" on failure).
-          app_version_at() {
-            curl -sf "https://raw.githubusercontent.com/7K-Inari/inari-release-bundle/$1/charts/$2/Chart.yaml" \
-              | awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' || true
-          }
-
-          SRV_TAG=$(latest_chart_tag inari-server)
-          if [ -n "$SRV_TAG" ]; then
-            PREV_SERVER_REF="$SRV_TAG"
-            PREV_SERVER_IMAGE=$(app_version_at "$SRV_TAG" inari-server)
-          else
-            PREV_SERVER_REF="$CHARTS_REF"
-            PREV_SERVER_IMAGE=$(latest_image_tag 7k-inari/inari-server "")
-            echo "NOTE: no stable inari-server chart release yet — chart falls back to charts-ref ($CHARTS_REF)"
-          fi
-          # ghcr server/console image tags are unprefixed (registry-verified).
-          PREV_SERVER_IMAGE="${PREV_SERVER_IMAGE#v}"
-
-          CON_TAG=$(latest_chart_tag inari-console)
-          if [ -n "$CON_TAG" ]; then
-            PREV_CONSOLE_REF="$CON_TAG"
-            PREV_CONSOLE_IMAGE=$(app_version_at "$CON_TAG" inari-console)
-          else
-            PREV_CONSOLE_REF="$CHARTS_REF"
-            PREV_CONSOLE_IMAGE=$(latest_image_tag 7k-inari/inari-ui-bundle "")
-            echo "NOTE: no stable inari-console chart release yet — chart falls back to charts-ref ($CHARTS_REF)"
-          fi
-          PREV_CONSOLE_IMAGE="${PREV_CONSOLE_IMAGE#v}"
-
-          # Explicit pins win over auto-resolution (acceptance drills).
-          [ "$FROM_SERVER" = "auto" ] || PREV_SERVER_IMAGE="$FROM_SERVER"
-          [ "$FROM_CONSOLE" = "auto" ] || PREV_CONSOLE_IMAGE="$FROM_CONSOLE"
-
-          [ -n "$PREV_SERVER_REF" ] && [ -n "$PREV_SERVER_IMAGE" ] \
-            && [ -n "$PREV_CONSOLE_REF" ] && [ -n "$PREV_CONSOLE_IMAGE" ] \
-            || { echo "previous-stable resolution failed (empty value)" >&2; exit 1; }
-
+          PREV_SERVER_REF="$FROM_SERVER_REF"
+          PREV_CONSOLE_REF="$FROM_CONSOLE_REF"
+          PREV_SERVER_IMAGE="$FROM_SERVER"
+          PREV_CONSOLE_IMAGE="$FROM_CONSOLE"
+          stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [ -n "$PREV_SERVER_REF" ] && [ -n "$PREV_CONSOLE_REF" ] || { echo "previous chart refs are required" >&2; exit 1; }
+          echo "$PREV_SERVER_IMAGE" | grep -qE "$stable" || { echo "previous server image must be exact stable X.Y.Z" >&2; exit 1; }
+          echo "$PREV_CONSOLE_IMAGE" | grep -qE "$stable" || { echo "previous console image must be exact stable X.Y.Z" >&2; exit 1; }
           echo "previous server:  chart ref $PREV_SERVER_REF, image $PREV_SERVER_IMAGE"
           echo "previous console: chart ref $PREV_CONSOLE_REF, image $PREV_CONSOLE_IMAGE"
           printf %s "$PREV_SERVER_REF" > /tmp/prev-server-ref
@@ -552,8 +594,8 @@ spec:
               path: /tmp/prev-console-image
 
     # --------------------------------------------------------- cosign-verify
-    # Release-only (when-gated). Verifies the three candidate images on
-    # ghcr.io (signatures live there, not in the Harbor proxy-cache), keyless
+    # Always on for candidate runs. Verifies server, kubeproxy, console, agent,
+    # and OpenAPI on ghcr.io (not the Harbor proxy-cache), keyless
     # against the component repos' GitHub Actions identity — ported from the
     # retired e2e-stack.yaml verify step.
     - name: cosign-verify
@@ -562,12 +604,16 @@ spec:
         image: alpine/k8s:1.35.10
         command: [sh]
         env:
-          - name: SERVER_IMAGE
-            value: "{{workflow.parameters.server-image}}"
-          - name: CONSOLE_IMAGE
-            value: "{{workflow.parameters.console-image}}"
-          - name: AGENT_IMAGE
-            value: "{{workflow.parameters.agent-image}}"
+          - name: SERVER_DIGEST
+            value: "{{workflow.parameters.server-image-digest}}"
+          - name: KUBEPROXY_DIGEST
+            value: "{{workflow.parameters.kubeproxy-image-digest}}"
+          - name: CONSOLE_DIGEST
+            value: "{{workflow.parameters.console-image-digest}}"
+          - name: AGENT_DIGEST
+            value: "{{workflow.parameters.agent-image-digest}}"
+          - name: OPENAPI_DIGEST
+            value: "{{workflow.parameters.openapi-digest}}"
         source: |
           set -eu
           COSIGN_VERSION=v3.1.4
@@ -577,32 +623,18 @@ spec:
           chmod +x /tmp/cosign
 
           mkdir -p /artifacts/out
-
-          # Tag-prefix convention split (registry-verified): inari-agent
-          # stable images are v-prefixed (v0.5.1), inari-server and
-          # inari-ui-bundle are unprefixed (1.8.0). agent.recommended carries
-          # the bare version, so normalize the AGENT tag defensively: prefix
-          # 'v' iff it is a bare X.Y.Z release tag. "edge" and per-commit
-          # edge builds (0.6.0-<sha>) stay unprefixed. The systemic fix
-          # (inari-server baseline.go / platform values vs inari-agent's
-          # image convention) is a separate cross-repo issue — the workflow
-          # must not fail on the registry's current reality.
-          AGENT_TAG="$AGENT_IMAGE"
-          case "$AGENT_TAG" in
-            v*) ;;
-            *) echo "$AGENT_TAG" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' && AGENT_TAG="v$AGENT_TAG" || true;;
-          esac
-
-          verify() { # image-ref, source-repo
+          verify() { # repository@digest, source-repo
             echo "== cosign verify $1 (identity $2)"
             /tmp/cosign verify "$1" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-identity-regexp "https://github.com/7K-Inari/$2/" \
               2>&1 | tee -a /artifacts/out/verify.log
           }
-          verify "ghcr.io/7k-inari/inari-server:$SERVER_IMAGE" inari-server
-          verify "ghcr.io/7k-inari/inari-ui-bundle:$CONSOLE_IMAGE" inari-ui
-          verify "ghcr.io/7k-inari/inari-agent:$AGENT_TAG" inari-agent
+          verify "ghcr.io/7k-inari/inari-server@$SERVER_DIGEST" inari-server
+          verify "ghcr.io/7k-inari/inari-kubeproxy@$KUBEPROXY_DIGEST" inari-server
+          verify "ghcr.io/7k-inari/inari-ui-bundle@$CONSOLE_DIGEST" inari-ui
+          verify "ghcr.io/7k-inari/inari-agent@$AGENT_DIGEST" inari-agent
+          verify "ghcr.io/7k-inari/inari-server-openapi@$OPENAPI_DIGEST" inari-server
       outputs:
         artifacts:
           - name: cosign-log
@@ -641,7 +673,6 @@ spec:
     # (provenance), never replaces it. All Harbor traffic is in-cluster
     # service DNS (harbor-core.harbor.svc: /api/v2.0, /v2/ proxy,
     # /service/token — live-verified) — the gate never depends on the public
-    # gateway/DNS/TLS path (exit-handler RP_ENDPOINT precedent).
     #
     # Credentials: ESO secret harbor-scanner (harbor-scanner-secret.yaml;
     # robot account with pull/read + scan/create on ghcr-proxy only —
@@ -716,7 +747,6 @@ spec:
                 key: ACCESS_SECRET_KEY
               key: e2e/{{workflow.uid}}/scan/junit.xml
           # The full additions/vulnerabilities report per image — the
-          # gate's evidence. Artifacts only; never imported to ReportPortal.
           - name: reports
             path: /artifacts/reports
             archive:
@@ -770,7 +800,11 @@ spec:
           - name: server-ref   # git ref for the inari-server chart source
           - name: console-ref  # git ref for the inari-console chart source
           - name: server-image
+          - name: server-image-digest
+            value: ""
           - name: console-image
+          - name: console-image-digest
+            value: ""
           - name: ha
       script:
         image: alpine/k8s:1.35.10
@@ -786,11 +820,19 @@ spec:
             value: "{{inputs.parameters.console-ref}}"
           - name: SERVER_IMAGE
             value: "{{inputs.parameters.server-image}}"
+          - name: SERVER_DIGEST
+            value: "{{inputs.parameters.server-image-digest}}"
           - name: CONSOLE_IMAGE
             value: "{{inputs.parameters.console-image}}"
+          - name: CONSOLE_DIGEST
+            value: "{{inputs.parameters.console-image-digest}}"
         source: |
           set -eu
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
+          SERVER_IMAGE_REF="$SERVER_IMAGE"
+          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE"
+          [ -z "$SERVER_DIGEST" ] || SERVER_IMAGE_REF="$SERVER_IMAGE@$SERVER_DIGEST"
+          [ -z "$CONSOLE_DIGEST" ] || CONSOLE_IMAGE_REF="$CONSOLE_IMAGE@$CONSOLE_DIGEST"
           mkdir -p /artifacts/out
 
           # Git refs are JSON-encoded inside patch_app before they are
@@ -804,7 +846,7 @@ spec:
           # patch would silently drop the whole baseline (live-verified
           # 2026-11-06: chart defaults rendered, embedded nats + kubeproxy
           # came up). The env files hold the same baseline as valuesObject.
-          SERVER_VALUES=$(jq -nc --arg tag "$SERVER_IMAGE" --arg ha "$HA" '
+          SERVER_VALUES=$(jq -nc --arg tag "$SERVER_IMAGE_REF" --arg ha "$HA" '
             def base: {
               replicaCount: 1,
               image: {
@@ -859,7 +901,7 @@ spec:
                   {name: "INARI_SCAFFOLD_RECONCILE_INTERVAL", value: "5s"}
                 ]
             else base end')
-          CONSOLE_VALUES=$(jq -nc --arg tag "$CONSOLE_IMAGE" '{
+          CONSOLE_VALUES=$(jq -nc --arg tag "$CONSOLE_IMAGE_REF" '{
             bundle: {
               repository: "harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-ui-bundle",
               tag: $tag
@@ -972,6 +1014,14 @@ spec:
           wait_app inari-e2e-server
           wait_app inari-e2e-console
           wait_app inari-e2e-nats
+
+          if [ "$STAGE" = candidate ] && [ -n "$SERVER_DIGEST" ]; then
+            echo "== verifying live server image digest"
+            kubectl -n inari-e2e get pods -l app.kubernetes.io/name=inari-server -o json \
+              | jq -r '.items[].status.containerStatuses[]?.imageID' > /tmp/server-image-ids
+            grep -F "@$SERVER_DIGEST" /tmp/server-image-ids >/dev/null \
+              || { echo "live server image IDs do not contain $SERVER_DIGEST" >&2; cat /tmp/server-image-ids >&2; exit 1; }
+          fi
 
           echo "== platform apps health check (never mutated)"
           for app in inari-e2e-env-extras inari-e2e-platform-config inari-e2e-openfga inari-e2e-git-service; do
@@ -1108,7 +1158,6 @@ spec:
     # --------------------------------------------------------- upgrade-assert
     # Upgrade mode only (W5), after the candidate seed: proves the
     # pre-upgrade fixture tenant survived the upgrade (read-only) and emits
-    # the leg's synthetic JUnit — the leg's crisp ReportPortal signal even
     # when the suites are filtered to a small set.
     - name: upgrade-assert
       activeDeadlineSeconds: 300
@@ -1270,12 +1319,8 @@ spec:
     # by ESO from the existing vault-internal ClusterSecretStore — the control
     # plane wrote it during the seed's registration exchange.
     #
-    # Chart source: the knobs this install relies on (discovery.name,
-    # namespaceCreate — inari-agent #88) reach oci://ghcr.io/7k-inari/charts
-    # via EDGE publishing (inari-agent #89) — no stable release needed.
-    # agent-image=edge pins the chart to AGENT_CHART_VERSION_EDGE below (a
-    # published edge chart, never a floating tag); move the pin to the next
-    # stable chart version once one carries the knobs.
+    # Chart source: the selected OCI chart version is resolved to its locked
+    # digest immediately before installation; no channel fallback is allowed.
     - name: agent-ensure
       activeDeadlineSeconds: 900
       podSpecPatch: '{"serviceAccountName":"e2e-agent-ensure"}'
@@ -1293,6 +1338,12 @@ spec:
               secretKeyRef: {name: inari-e2e-personas, key: dev-admin-password}
           - name: AGENT_IMAGE
             value: "{{workflow.parameters.agent-image}}"
+          - name: AGENT_DIGEST
+            value: "{{workflow.parameters.agent-image-digest}}"
+          - name: AGENT_CHART_VERSION
+            value: "{{workflow.parameters.agent-chart-version}}"
+          - name: AGENT_CHART_DIGEST
+            value: "{{workflow.parameters.agent-chart-digest}}"
         source: |
           set -eu
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
@@ -1316,35 +1367,17 @@ spec:
             -H "Authorization: Bearer $TOKEN" | jq -r '.token // ""')
           [ -n "$REG_TOKEN" ] || { echo "could not issue a registration token" >&2; exit 1; }
 
-          # Chart==component versioning (release.yml seds both from the tag);
-          # agent-image=edge pins the TEMPORARY edge chart carrying the
-          # discovery.name/namespaceCreate knobs (never a floating tag — see
-          # the step header). 0.6.0-c74e714 = inari-agent@c74e714 (merge of
-          # #91: chart memory defaults raised to 128Mi/512Mi from the measured
-          # OOM headroom), verified via helm show chart + helm show values
-          # (defaults byte-identical to the override this file used to carry).
-          # Move the pin to the next stable chart version once one carries
-          # the knobs.
-          #
-          # Tag-prefix convention split (registry-verified): the agent CHART
-          # version is unprefixed (0.5.1) but the agent IMAGE tag is
-          # v-prefixed (v0.5.1) — normalize the image tag defensively (bare
-          # X.Y.Z only; "edge" and per-commit edge builds stay as-is). The
-          # systemic convention fix is a separate cross-repo issue.
-          AGENT_CHART_VERSION_EDGE="0.6.0-c74e714"
-          VERSION_ARGS=""
-          AGENT_TAG="$AGENT_IMAGE"
-          case "$AGENT_TAG" in
-            v*) ;;
-            *) echo "$AGENT_TAG" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' && AGENT_TAG="v$AGENT_TAG" || true;;
-          esac
-          if [ "$AGENT_IMAGE" != "edge" ]; then
-            VERSION_ARGS="--version $AGENT_IMAGE"
-          elif [ -n "$AGENT_CHART_VERSION_EDGE" ]; then
-            VERSION_ARGS="--version $AGENT_CHART_VERSION_EDGE"
-          else
-            echo "::warning:: edge chart pin unset — using the latest published chart (knobs may be missing until inari-agent #89 merges)"
-          fi
+          [ "$AGENT_IMAGE" = "$AGENT_CHART_VERSION" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
+          AGENT_TAG="v$AGENT_IMAGE"
+          VERSION_ARGS="--version $AGENT_CHART_VERSION"
+          token=$(curl -sf "https://ghcr.io/token?scope=repository:7k-inari/charts/inari-agent:pull" | jq -r .token)
+          actual_chart_digest=$(curl -sfI \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json" \
+            "https://ghcr.io/v2/7k-inari/charts/inari-agent/manifests/$AGENT_CHART_VERSION" \
+            | awk 'tolower($1) == "docker-content-digest:" {gsub("\r", "", $2); print $2}' | tail -1)
+          [ "$actual_chart_digest" = "$AGENT_CHART_DIGEST" ] \
+            || { echo "agent chart digest $actual_chart_digest does not match $AGENT_CHART_DIGEST" >&2; exit 1; }
 
           # Stale persisted-registration hazard (live-verified 2026-11-06):
           # the agent persists its registration (incl. the secret-delivery
@@ -1359,18 +1392,13 @@ spec:
           # public hostname is for external clusters).
           # kubectlTunnel.enabled=false: kubeproxy is disabled on the e2e env;
           # the tunnel chain stays docker-only.
-          # pullPolicy: floating tags need Always — with IfNotPresent the node
-          # serves its FIRST cached "edge" manifest forever on this long-lived
-          # cluster (live-verified 2026-11-06: agent-image=edge resolved to a
-          # stale pre-#90 image and crash-looped on the inari-system
-          # registration-CM lookup that #90 fixed).
+          # The image tag includes an immutable digest, so cached pulls are safe.
           PULL_POLICY=IfNotPresent
-          [ "$AGENT_IMAGE" = "edge" ] && PULL_POLICY=Always
           # Memory: no override anymore — the chart defaults ARE the measured
           # values since inari-agent#91 (128Mi/512Mi; the capability watchers'
           # initial LIST storm climbed ~1.3MB/s past the old 128Mi limit at
           # ~75s — cgroup SIGKILL, reported as exit 137 / reason Error, no
-          # OOMKilled marker). The edge-chart pin above sits past #91.
+          # OOMKilled marker). The selected chart carries these defaults.
           # No helm --wait: helm's kstatus-based waiter NEVER observes the
           # rollout under this SA — it burns the whole timeout and then
           # reports "Deployment ... not ready. status: Unknown" even when the
@@ -1394,7 +1422,7 @@ spec:
             name: inari-agent-e2e-discovery
           image:
             repository: harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-agent
-            tag: "$AGENT_TAG"
+            tag: "$AGENT_TAG@$AGENT_DIGEST"
             pullPolicy: $PULL_POLICY
           config:
             tenantID: "$ORG_ID"
@@ -1410,11 +1438,15 @@ spec:
             secretStoreKind: ClusterSecretStore
             remotePath: inari/clusters/${CLUSTER_ID#cluster:}/oidc-client-secret
           AGENTVALUES
-          echo "== helm upgrade --install inari-agent-e2e (image $AGENT_TAG, chart ${VERSION_ARGS:-latest})"
+          echo "== helm upgrade --install inari-agent-e2e (image $AGENT_TAG@$AGENT_DIGEST, chart $AGENT_CHART_VERSION@$AGENT_CHART_DIGEST)"
           helm upgrade --install inari-agent-e2e oci://ghcr.io/7k-inari/charts/inari-agent \
             --namespace inari-e2e $VERSION_ARGS \
             -f /tmp/agent-values.yaml
           kubectl rollout status deployment/inari-agent -n inari-e2e-agent --timeout=600s
+          kubectl -n inari-e2e-agent get pods -l app.kubernetes.io/name=inari-agent -o json \
+            | jq -r '.items[].status.containerStatuses[]?.imageID' > /tmp/agent-image-ids
+          grep -F "@$AGENT_DIGEST" /tmp/agent-image-ids >/dev/null \
+            || { echo "live agent image IDs do not contain $AGENT_DIGEST" >&2; cat /tmp/agent-image-ids >&2; exit 1; }
           echo "== agent installed; the Ginkgo cluster phase asserts the connected-agent chain"
 
     # -------------------------------------------------------- chainsaw-verify
@@ -1554,7 +1586,7 @@ spec:
           case "$E2E_MODE" in
             # upgrade re-runs the GATE selection on the upgraded stack
             # (taxonomy §3 upgrade stage row).
-            release|edge|upgrade) FILTER="(p0||smoke)&&!quarantine";;
+            release|upgrade) FILTER="(p0||smoke)&&!quarantine";;
             nightly)      FILTER="p0||p1||p2"
                           [ "$INCLUDE_QUARANTINED" = "true" ] || FILTER="($FILTER)&&!quarantine";;
             smoke)        FILTER="smoke";;
@@ -1657,7 +1689,7 @@ spec:
           case "$E2E_MODE" in
             # upgrade re-runs the GATE selection on the upgraded stack
             # (taxonomy §3 upgrade stage row).
-            release|edge|upgrade) set -- --grep "@p0|@smoke" --grep-invert @quarantine;;
+            release|upgrade) set -- --grep "@p0|@smoke" --grep-invert @quarantine;;
             nightly)      if [ "$INCLUDE_QUARANTINED" = "true" ]; then
                             set -- --grep "@p0|@p1|@p2"
                           else
@@ -1845,7 +1877,7 @@ spec:
             - |
               set -eu
               if ! oras pull -o /spec "$SPEC"; then
-                echo "fuzz: no spec tag for server-image {{workflow.parameters.server-image}} — publish pipeline gap or bad manual submit" >&2
+                echo "fuzz: locked OpenAPI digest is unavailable" >&2
                 exit 1
               fi
               if [ ! -s /spec/dist/openapi.yaml ]; then
@@ -1854,7 +1886,7 @@ spec:
               fi
           env:
             - name: SPEC
-              value: ghcr.io/7k-inari/inari-server-openapi:{{workflow.parameters.server-image}}
+              value: ghcr.io/7k-inari/inari-server-openapi@{{workflow.parameters.openapi-digest}}
           volumeMounts:
             - name: spec
               mountPath: /spec
@@ -1933,7 +1965,6 @@ spec:
     # Threshold violations = k6 nonzero runner exit = this step exits
     # nonzero AFTER artifacts are archived (scan-gate fail-loud posture):
     # load legs never gate PRs/releases (hard rule 6) but a breach fails the
-    # weekly run and lands in ReportPortal.
     - name: k6-run
       activeDeadlineSeconds: 2700
       podSpecPatch: '{"serviceAccountName":"e2e-load"}'
@@ -2056,7 +2087,7 @@ spec:
             fi
           fi
           [ -n "$JUNIT_OK" ] \
-            || echo "WARNING: no JUnit extracted — the exit-handler's run-outcome anchor covers ReportPortal"
+            || echo "WARNING: no JUnit extracted — the exit-handler archives a run-outcome JUnit to S3"
 
           echo "== runner verdict (stage=$STAGE)"
           if [ "$STAGE" != "finished" ]; then
@@ -2247,14 +2278,9 @@ spec:
     # ----------------------------------------------------- exit-handler
     # Unconditional result reporting (hard rule 8/10): every suite's JUnit
     # lands here even when the run failed or was aborted (optional inputs
-    # tolerate absence) and is imported into ReportPortal as ONE launch per
-    # run (name = reportportal-launch or "<mode>-<uid>"; attributes: mode,
     # run-id, image tags, charts-ref, status — plan §3.4). A synthesized
     # run-outcome testsuite anchors runs that died before any suite wrote
     # JUnit. Always exits 0 — reporting never masks the result; a missing
-    # reportportal-importer secret (pre-owner-action) degrades to a skip
-    # warning. Endpoint: the reportportal-api service directly (no gateway);
-    # creds: ESO secret reportportal-importer (reportportal-importer-secret.yaml).
     - name: exit-handler
       activeDeadlineSeconds: 900
       inputs:
@@ -2564,37 +2590,33 @@ spec:
         image: alpine:3.22
         command: [sh]
         env:
-          # Direct service DNS — no gateway/TLS/external-DNS dependency in the
-          # reporting path. Humans use https://reportportal.7kgroup.org.
-          - name: RP_ENDPOINT
-            value: http://reportportal-api.reportportal.svc.cluster.local:8585
-          - name: RP_PROJECT
-            value: inari-e2e
-          # optional: true is load-bearing — before the owner provisions the
-          # ReportPortal API key (gitops/e2e/README.md §Prerequisites) the
-          # secret does not exist and the exit-handler pod MUST still start.
-          - name: RP_API_KEY
-            valueFrom:
-              secretKeyRef:
-                name: reportportal-importer
-                key: api-key
-                optional: true
+          - name: CANDIDATE_ID
+            value: "{{workflow.parameters.candidate-id}}"
+          - name: LOCK_HASH
+            value: "{{workflow.parameters.candidate-lock-hash}}"
+          - name: CANDIDATE_JSON
+            value: "{{workflow.parameters.candidate-json}}"
         source: |
           set -u
-          LAUNCH="{{workflow.parameters.reportportal-launch}}"
-          [ -n "$LAUNCH" ] || LAUNCH="{{workflow.parameters.mode}}-{{workflow.uid}}"
+          command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
+          # The exit handler writes the same S3 key as resolve. Re-enrich the
+          # original parameter so the final put cannot overwrite the resolver's
+          # candidate.json with a copy that lacks Argo submission metadata.
+          CANDIDATE_JSON=$(printf %s "$CANDIDATE_JSON" | jq -c \
+            '.runContext.argo = {workflowName: "{{workflow.name}}", workflowUid: "{{workflow.uid}}", s3Prefix: "e2e/{{workflow.uid}}/"}')
           echo "run: {{workflow.parameters.mode}} / {{workflow.uid}} (status {{workflow.status}})"
-          echo "launch: $LAUNCH"
-          echo "attributes: mode={{workflow.parameters.mode}} weekly-suite={{workflow.parameters.weekly-suite}} chaos-scenario={{workflow.parameters.chaos-scenario}} charts-ref={{workflow.parameters.charts-ref}} server-image={{workflow.parameters.server-image}} console-image={{workflow.parameters.console-image}} agent-image={{workflow.parameters.agent-image}}"
-
+          echo "candidate: $CANDIDATE_ID lock=$LOCK_HASH"
           mkdir -p /artifacts/out
+          printf '%s\n' "$CANDIDATE_JSON" > /artifacts/out/candidate.json
           {
             echo "run_id={{workflow.uid}}"
-            echo "launch=$LAUNCH"
+            echo "candidate_id=$CANDIDATE_ID"
+            echo "candidate_lock_hash=$LOCK_HASH"
             echo "mode={{workflow.parameters.mode}}"
             echo "weekly-suite={{workflow.parameters.weekly-suite}}"
             echo "chaos-scenario={{workflow.parameters.chaos-scenario}}"
             echo "status={{workflow.status}}"
+            echo "evidence_prefix=e2e/{{workflow.uid}}/"
           } > /artifacts/out/manifest.txt
 
           echo "== collected JUnit"
@@ -2605,152 +2627,46 @@ spec:
             fi
           done
 
-          # --- ReportPortal import (W4) --------------------------------
-          # ONE launch per run: all suite JUnits in a single zip via the
-          # bundled JUnit import plugin; launchImportRq carries the launch
-          # name + attributes (plan §3.4). Unconditional (hard rule 8/10):
-          # this runs even when the DAG failed or was aborted. Every failure
-          # below degrades to a warning — reporting never masks the result.
-          apk add --no-cache curl zip jq >/dev/null 2>&1 \
-            || echo "WARNING: apk add failed — ReportPortal tooling unavailable"
-
-          if ! command -v curl >/dev/null 2>&1 || ! command -v zip >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-            echo "WARNING: curl/zip/jq missing — skipping ReportPortal import"
-            echo "rp-import=skipped" >> /artifacts/out/manifest.txt
-          elif [ -z "${RP_API_KEY:-}" ]; then
-            echo "WARNING: RP_API_KEY unset (secret reportportal-importer not synced — owner action pending) — skipping ReportPortal import"
-            echo "rp-import=skipped" >> /artifacts/out/manifest.txt
+          if [ "{{workflow.status}}" = "Succeeded" ]; then
+            echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="e2e.run" tests="1" failures="0"><testcase classname="e2e.run" name="workflow-outcome"/></testsuite>'               > /artifacts/out/run-outcome.xml
           else
-            echo "== ReportPortal import: launch '$LAUNCH' -> $RP_ENDPOINT project $RP_PROJECT"
-
-            # Hard rule 8/10 anchor: a run that died before any suite wrote
-            # JUnit still lands in ReportPortal (failed launch) instead of
-            # vanishing. Kept OUT of /junit so the collection log above
-            # reflects suite artifacts only.
-            mkdir -p /tmp/rp-in
-            cp /junit/*.xml /tmp/rp-in/ 2>/dev/null || true
-            # Guard the glob: a run that died before any suite wrote JUnit
-            # (e.g. an upgrade drill failing at the candidate env-prep) has
-            # an empty /tmp/rp-in until the run-outcome anchor lands below —
-            # without the guard sed/awk noisily fail on the literal pattern
-            # (live-verified 2026-11-07).
-            if [ -n "$(find /tmp/rp-in -name '*.xml' -print -quit 2>/dev/null)" ]; then
-              sed -i 's/ time=""//g' /tmp/rp-in/*.xml
-            fi
-            # Drop skipped testcases from the IMPORT copy: the plugin finishes
-            # suites with no status, and service-api then derives FAILED for
-            # any suite with a descendant not in {PASSED, INFO, WARN}
-            # (resolveStatus, 5.15.6 — A/B-verified live: a suite with one
-            # skipped child imports FAILED with or without skippedIsNotIssue).
-            # Label-filtered skips are most of the gate junit (36 of 38 ginkgo
-            # specs on a smoke run) and would mark every green run FAILED.
-            # The full junit, skips included, remains in S3.
-            # Implementation is compaction-proof: self-closing testcases are
-            # normalized first, then awk splits on the </testcase> terminator
-            # (RS), so single-line and pretty-printed files both work.
-            for f in /tmp/rp-in/*.xml; do
-              [ -f "$f" ] || continue
-              sed 's#\(<testcase [^>]*\)/>#\1></testcase>#g' "$f" > "$f.norm" \
-                && mv "$f.norm" "$f"
-              awk '
-                BEGIN { RS = "</testcase>"; ORS = "" }
-                {
-                  rest = $0; lastpos = 0; consumed = 0
-                  while (match(rest, /<testcase/)) {
-                    lastpos = consumed + RSTART
-                    rest = substr(rest, RSTART + 9)
-                    consumed = lastpos + 8
-                  }
-                  if (lastpos == 0) { printf "%s", $0; next }
-                  printf "%s", substr($0, 1, lastpos - 1)
-                  block = substr($0, lastpos)
-                  if (block ~ /<skipped/ || block ~ /status="skipped"/) next
-                  printf "%s</testcase>", block
-                }
-              ' "$f" > "$f.filtered" && mv "$f.filtered" "$f"
-            done
-            if [ "{{workflow.status}}" = "Succeeded" ]; then
-              echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="e2e.run" tests="1" failures="0"><testcase classname="e2e.run" name="workflow-outcome"/></testsuite>' \
-                > /tmp/rp-in/run-outcome.xml
-            else
-              echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="e2e.run" tests="1" failures="1"><testcase classname="e2e.run" name="workflow-outcome"><failure message="workflow {{workflow.status}}">Run ended in phase {{workflow.status}}; suite JUnits may be missing or partial. See the Argo workflow for node-level detail.</failure></testcase></testsuite>' \
-                > /tmp/rp-in/run-outcome.xml
-            fi
-
-            rm -f /tmp/launch.zip
-            (cd /tmp/rp-in && zip -q /tmp/launch.zip ./*.xml)
-
-            RQ=$(jq -nc \
-              --arg name "$LAUNCH" \
-              --arg desc "Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/{{workflow.name}} — workflow status {{workflow.status}}" \
-              --arg mode "{{workflow.parameters.mode}}" \
-              --arg runid "{{workflow.uid}}" \
-              --arg chartsref "{{workflow.parameters.charts-ref}}" \
-              --arg server "{{workflow.parameters.server-image}}" \
-              --arg console "{{workflow.parameters.console-image}}" \
-              --arg agent "{{workflow.parameters.agent-image}}" \
-              --arg weeklysuite "{{workflow.parameters.weekly-suite}}" \
-              --arg chaosscenario "{{workflow.parameters.chaos-scenario}}" \
-              --arg status "{{workflow.status}}" \
-              '{name: $name, mode: "DEFAULT", description: $desc, attributes: [
-                {key: "mode", value: $mode},
-                {key: "run-id", value: $runid},
-                {key: "charts-ref", value: $chartsref},
-                {key: "server-image", value: $server},
-                {key: "console-image", value: $console},
-                {key: "agent-image", value: $agent},
-                {key: "weekly-suite", value: $weeklysuite},
-                {key: "chaos-scenario", value: $chaosscenario},
-                {key: "status", value: $status},
-                {key: "skippedIsNotIssue", value: "true", system: true}]}')
-
-            IMPORTED=""
-            for attempt in 1 2 3; do
-              # No -f: capture the HTTP code + response body — an unexplained
-              # "import failed" costs a debug pod to diagnose (learned the
-              # hard way, 2026-11-06: a bad API-key value was indistinguishable
-              # from a plugin outage in the logs).
-              CODE=$(curl -s -m 120 -o /tmp/rp-resp.txt -w '%{http_code}' -X POST \
-                  "$RP_ENDPOINT/api/v1/plugin/$RP_PROJECT/junit/import" \
-                  -H "Authorization: Bearer $RP_API_KEY" \
-                  -F "file=@/tmp/launch.zip;type=application/x-zip-compressed" \
-                  -F "launchImportRq=$RQ;type=application/json" 2>/dev/null) || CODE="000"
-              case "$CODE" in
-                2*)
-                  IMPORTED=1
-                  echo "  import accepted (HTTP $CODE): $(head -c 200 /tmp/rp-resp.txt 2>/dev/null)"
-                  break;;
-              esac
-              echo "  import attempt $attempt failed (HTTP $CODE): $(head -c 300 /tmp/rp-resp.txt 2>/dev/null)"
-              sleep 10
-            done
-
-            if [ -z "$IMPORTED" ]; then
-              echo "WARNING: ReportPortal import failed after 3 attempts (run result unaffected; JUnits remain in S3 at e2e/{{workflow.uid}}/)"
-              echo "rp-import=failed" >> /artifacts/out/manifest.txt
-            else
-              echo "rp-import=ok" >> /artifacts/out/manifest.txt
-              # Import is processed asynchronously — poll until the launch is
-              # visible so the step log carries the proof.
-              LAUNCH_ID=""
-              for i in $(seq 1 12); do
-                LAUNCH_ID=$(curl -sf -m 30 "$RP_ENDPOINT/api/v1/$RP_PROJECT/launch?filter.eq.name=$LAUNCH&page.size=1&page.sort=startTime%2CDESC" \
-                  -H "Authorization: Bearer $RP_API_KEY" 2>/dev/null | jq -r '.content[0].id // empty') || LAUNCH_ID=""
-                [ -n "$LAUNCH_ID" ] && break
-                sleep 15
-              done
-              if [ -n "$LAUNCH_ID" ]; then
-                echo "  launch visible: id=$LAUNCH_ID — https://reportportal.7kgroup.org/ui/#$RP_PROJECT/launches/all/$LAUNCH_ID"
-                echo "rp-launch-id=$LAUNCH_ID" >> /artifacts/out/manifest.txt
-              else
-                echo "WARNING: launch '$LAUNCH' not visible after 3m (async import lag) — check ReportPortal manually"
-              fi
-            fi
+            echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="e2e.run" tests="1" failures="1"><testcase classname="e2e.run" name="workflow-outcome"><failure message="workflow {{workflow.status}}">Run ended in phase {{workflow.status}}; suite JUnits may be missing or partial. See Argo for node-level detail.</failure></testcase></testsuite>'               > /artifacts/out/run-outcome.xml
           fi
-          # ------------------------------------------------------------------
-          echo "== exit-handler done"
+          echo "== portable JUnit, candidate, and manifest evidence archived to S3"
       outputs:
         artifacts:
+          - name: candidate-json
+            path: /artifacts/out/candidate.json
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret:
+                name: argo-workflows-s3-credentials
+                key: ACCESS_KEY_ID
+              secretKeySecret:
+                name: argo-workflows-s3-credentials
+                key: ACCESS_SECRET_KEY
+              key: e2e/{{workflow.uid}}/candidate.json
+          - name: run-outcome-junit
+            path: /artifacts/out/run-outcome.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret:
+                name: argo-workflows-s3-credentials
+                key: ACCESS_KEY_ID
+              secretKeySecret:
+                name: argo-workflows-s3-credentials
+                key: ACCESS_SECRET_KEY
+              key: e2e/{{workflow.uid}}/run-outcome-junit.xml
           - name: manifest
             path: /artifacts/out/manifest.txt
             archive:

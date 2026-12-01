@@ -18,13 +18,13 @@ func repoFile(t *testing.T, parts ...string) string {
 	return string(raw)
 }
 
-func TestWeeklyCronRemainsLoadOnly(t *testing.T) {
-	cron := repoFile(t, "gitops", "e2e", "argo-workflows", "cronworkflow-weekly.yaml")
-	if !regexp.MustCompile(`(?m)- name: weekly-suite\s+value: load$`).MatchString(cron) {
-		t.Fatalf("weekly cron must stay load-only until activation gates:\n%s", cron)
+func TestWeeklyScheduleRemainsLoadOnly(t *testing.T) {
+	weekly := repoFile(t, ".github", "workflows", "e2e-weekly.yaml")
+	if !regexp.MustCompile(`(?m)^\s+default: load$`).MatchString(weekly) {
+		t.Fatalf("weekly schedule must stay load-only until activation gates:\n%s", weekly)
 	}
-	if !strings.Contains(cron, "reset is still a suspended placeholder") || !strings.Contains(cron, "recurring chaos is\n# NOT live") {
-		t.Fatal("cron does not record the unmet activation gate")
+	if !strings.Contains(weekly, "reset is still a suspended placeholder") || !strings.Contains(weekly, "recurring chaos is NOT live") {
+		t.Fatal("weekly workflow does not record the unmet activation gate")
 	}
 	reset := repoFile(t, "gitops", "e2e", "argo-workflows", "cronworkflow-nightly-reset.yaml")
 	if !strings.Contains(reset, "suspend: true") {
@@ -71,8 +71,7 @@ func TestNoReleaseOrNightlyChaosSelector(t *testing.T) {
 	for _, path := range [][]string{
 		{".github", "workflows", "release-e2e.yaml"},
 		{".github", "workflows", "e2e-nightly.yaml"},
-		{"gitops", "e2e", "argo-workflows", "cronworkflow-nightly.yaml"},
-		{"gitops", "e2e", "argo-workflows", "cronworkflow-upgrade.yaml"},
+		{".github", "workflows", "e2e-upgrade.yaml"},
 	} {
 		content := repoFile(t, path...)
 		if strings.Contains(content, "weekly-suite") || strings.Contains(content, "chaos-scenario") {

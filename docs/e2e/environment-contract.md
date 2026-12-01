@@ -245,7 +245,7 @@ docker-only in GHA and are **not** part of the Argo contract.
 | P0 — foundation | This document is the P0 "env contract documented" exit criterion; env stands up with real ingress (`E2E_BASE_DOMAIN`, `E2E_KC_URL`), git service (`E2E_GIT_URL`), Harbor proxy-cache |
 | P1b — Ginkgo restructure | `suite/env.go` reworked to the target contract; attach mode becomes the only CI mode; handoff read from the `e2e-handoff` ConfigMap |
 | P1c — de-kind | `helpers/env.ts` re-parameterized; `ui-proxy.mjs` deleted; `git-config.spec.ts` on `E2E_GIT_URL`; seed becomes a workflow step emitting `E2E_SEEDED` |
-| P1d — Argo + ReportPortal | WorkflowTemplate injects the full contract; thin GHA wrappers pass parameters only |
+| P1d — Argo + immutable evidence | WorkflowTemplate injects the full contract; thin GHA wrappers resolve one candidate and pass its exact commits/digests plus portable JUnit/S3 evidence |
 | P2 — upgrade leg (W5) | `E2E_MODE` gains `upgrade`; the WorkflowTemplate gains `upgrade-from-server-image` / `upgrade-from-console-image` / `upgrade-drill-pause-minutes` parameters (upgrade mode only, never injected into suites — the suite-visible contract is unchanged) |
 | P2 — LitmusChaos (W9) | Workflow-only `weekly-suite=load|chaos|all` and `chaos-scenario=<name>|all` select serialized weekly legs; they are **not** injected into the shared suite contract and no new suite-visible variable is introduced. Chaos driver pods inherit the existing contract/persona secrets, require the exact e2e namespace/domain/KC URL, and require three-instance CNPG before failover. Cron stays `load` until the stability + enabled/restore-tested reset gates |
 

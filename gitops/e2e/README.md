@@ -73,8 +73,7 @@ on the public gateway/DNS/TLS path. Per image (`inari-server`,
    parameter `scan-critical-threshold` (default `0`; `-1` force-fails every
    image — the live self-check of the `>threshold` verdict path), and always
    writes the synthetic **`security` JUnit** (`e2e/<uid>/scan/junit.xml` →
-   the run's ReportPortal launch via the exit-handler, including on failure
-   — hard rule 8/10).
+   the run's S3 evidence, including on failure — hard rule 8/10).
 
 Scan API errors fail the gate, including HTTP 400 scanner refusals. The
 console bundle is scanned like the other candidate images; there is no
@@ -146,27 +145,13 @@ choice.
    `https://ghcr.io`, no upstream credentials, pull-blocking OFF. Requires
    a Harbor admin credential (Vault `harbor/app`); without the project the
    e2e image values ImagePullBackOff.
-5. **ReportPortal importer credential** (reporting only — runs work without
-   it, the onExit import just skips): on https://reportportal.7kgroup.org
-   (superadmin) create project **`inari-e2e`**, create local user
-   **`e2e-importer`** assigned to it (MEMBER suffices), generate an API key,
-   then `vault kv put secret/inari-e2e/reportportal api-key=<uuid>`. Synced
-   by `argo-workflows/reportportal-importer-secret.yaml` (ESO, hourly; force
-   via a `force-sync` annotation on the ExternalSecret).
-6. **Harbor scan-gate robot** (release gate only — runs without it fail loud
+5. **Harbor scan-gate robot** (release gate only — runs without it fail loud
    at the scan leg): see §Harbor scan gate → Prerequisites (robot account +
    Vault `inari-e2e/harbor-robot` + scan-on-push + daily re-scan).
-7. **ReportPortal sweeper credential** (quarantine pipeline — without it the
-   GHA quarantine-sweep skips its ReportPortal leg with a warning; expiry +
-   budget still run): create local user **`e2e-sweeper`** assigned to project
-   `inari-e2e` with role **CUSTOMER** (read-mostly — MEMBER can edit items,
-   do not use), generate an API key, and store it as the GitHub repo secret
-   **`REPORTPORTAL_API_KEY`** on `7K-Inari/inari-release-bundle`. The
-   importer key is NOT reused — it stays cluster-only. The sweep calls the
-   public route `https://reportportal.7kgroup.org` from GitHub-hosted
-   runners — route LIVE (7k-app-of-apps#40, internet-gateway, grey-cloud;
-   resolves to the origin IP and answers 401 without a key, verified
-   2026-11-07).
+6. **GitHub credentials** — configure `RELEASE_PLEASE_TOKEN` so generated
+   Release PR updates trigger checks and `ARGO_TOKEN` as the full Bearer header
+   for the namespace-scoped `e2e-submitter` identity. No external evidence
+   service credentials are required.
 
 DNS needs no action: external-dns creates the records from the HTTPRoute
 annotations (same mechanism as the live instance, proxied flag flipped).
@@ -223,13 +208,12 @@ lives in 7k-app-of-apps (W1).
 
 | File | Contents |
 |---|---|
-| `workflowtemplate-e2e-stack.yaml` | The one parameter-driven workflow (contract §3.1): resolve → cosign-verify (release) + harbor-scan-gate (release, W6 — Trivy scan of the candidate images via Harbor, fail on Critical > `scan-critical-threshold`) → [upgrade mode: resolve-previous → env-prep-previous → upgrade-fixture → drill-pause] → env-prep → seed → agent-ensure → suite legs (ginkgo / playwright×2 shards / apischema on release, fuzz after Ginkgo+Playwright on nightly — W8, upgrade-assert on upgrade, **k6 load legs on weekly — W7:** `k6-run` × permissions-cache → login-storm → provisioning-outbox, sequential k6-operator TestRuns, thresholds gating via the runner exit code; `load-duration` param shrinks the load shape for acceptance/manual runs) + chainsaw-verify; onExit imports every suite's JUnit into ReportPortal as ONE launch per run (name = `reportportal-launch`, attributes mode/run-id/image tags/charts-ref/status; a synthesized run-outcome testsuite anchors aborted runs — hard rule 8/10) |
-| `cronworkflow-upgrade.yaml` | **Suspended** daily (05:47 UTC) `mode=upgrade` run — the upgrade-path leg (W5). Unsuspension criterion in the file header: first post-sunset stable inari-server release, then ~2 weeks stable before any release-gating flip |
-| `reportportal-importer-secret.yaml` | ESO ExternalSecret syncing the ReportPortal API key (Vault `inari-e2e/reportportal`) for the onExit importer; optional reference — runs skip the import with a warning until the owner provisions it |
+| `workflowtemplate-e2e-stack.yaml` | The one parameter-driven workflow: validate immutable candidate → digest cosign + release Harbor scan → optional explicit previous-stable upgrade → digest-pinned env-prep → seed → agent-ensure → Ginkgo/Playwright/API-schema/fuzz/k6/chaos legs. onExit archives candidate JSON, run-outcome JUnit, suite JUnit, and manifest to S3 |
+| `.github/workflows/e2e-candidate.yaml` | Shared GitHub resolver/submitter used by Release PR, nightly, weekly, and dispatch-only upgrade callers; Argo executes the exact supplied candidate |
 | `harbor-scanner-secret.yaml` | ESO ExternalSecret syncing the Harbor scan-gate robot credentials (Vault `inari-e2e/harbor-robot`); the scan gate fails LOUD until the owner provisions it — a release gate never silently skips (§Harbor scan gate) |
 | `workflowtemplate-e2e-janitor.yaml` + `cronworkflow-janitor.yaml` | Reap `e2e-*` orgs older than retention-days (contract invariant 6), skipping `e2e-org` + active runs; every 6h. Two identities: requests as dev-admin, approves as **e2e-ops** (lifecycle approvals are never self-decidable) |
-| `cronworkflow-nightly.yaml` | 03:17 UTC full surface incl. quarantined, edge images, env-wide HA flip |
-| `cronworkflow-weekly.yaml` | Saturday 02:17 UTC `mode=weekly`, explicitly `weekly-suite=load`: k6 only for now. W9 chaos is manual/activation-ready, **not live**; switch to `all` only after three consecutive green scheduled nightlies + latest scheduled k6 and an enabled, restore-tested nightly reset. Sits ~23h ahead of the Sunday reset; `concurrencyPolicy: Forbid` stays unchanged |
+| `.github/workflows/e2e-nightly.yaml` | 03:17 UTC full surface incl. quarantined, RC bundle charts with signed stable components, env-wide HA flip, and digest-pinned tunnel scenario |
+| `.github/workflows/e2e-weekly.yaml` | Saturday 02:17 UTC `mode=weekly`, `weekly-suite=load` by default. Chaos activation gates are unchanged; load and chaos never become PR gates |
 | `cronworkflow-nightly-reset.yaml` | **Suspended placeholder** (restore-from-backup needs CNPG barman wiring in env-extras first) |
 | `semaphore-e2e-env-lock.yaml` | One permit — serializes every run against the single env |
 | `rbac.yaml` | Runner SAs (e2e-runner default; e2e-seed, e2e-agent-ensure, e2e-chainsaw-hook, e2e-load per step; e2e-submitter for the GHA wrappers), the env-prep Application-patch Role in ns argocd, the controller semaphore-write fix, and the e2e agent namespace + cluster RBAC |
@@ -241,7 +225,7 @@ lives in 7k-app-of-apps (W1).
 Completed `e2e-stack` workflows and their pods expire after 1 day on success
 or 7 days on failure (`spec.ttlStrategy`), preserving failure evidence while
 bounding namespace pod growth. JUnit/report artifacts persist independently
-in S3 and ReportPortal.
+in S3.
 
 Env-prep mutates the child Applications (`inari-e2e-server` /
 `inari-e2e-console` / `inari-e2e-nats`) by JSON patch —
@@ -263,15 +247,13 @@ corrupt consumer Raft state). `env/nats.yaml` and env-prep both pin
 `cluster.enabled: true, replicas: 3`; the server env and env-prep pin
 `nats.streamReplicas: 3`. The HA flip covers server/console/agent only.
 
-Manual run: `argo submit --from workflowtemplate/e2e-stack -n inari-e2e -p
-mode=smoke` (identity: platform-admin SSO, or the e2e-submitter token). The
-token must be the FULL Authorization header — the argo CLI sends
-`ARGO_TOKEN` verbatim, so a bare JWT fails with "token not valid"; harvest
-with `printf 'Bearer %s' "$(kubectl -n inari-e2e get secret
-e2e-submitter-token -o jsonpath='{.data.token}' | base64 -d)"`. Every
-run — succeeded, failed, or aborted — lands in ReportPortal project
-`inari-e2e` as one launch (`https://reportportal.7kgroup.org/ui/#inari-e2e/launches/all`);
-JUnit XMLs also persist in the Garage bucket at `e2e/<workflow-uid>/`.
+Manual runs use the GitHub callers so they cannot bypass candidate resolution:
+`gh workflow run release-e2e.yaml -f channel=rc` for a published matching RC,
+or `gh workflow run e2e-nightly.yaml` for full coverage. The submitter token
+must be the FULL Authorization header; harvest it with
+`printf 'Bearer %s' "$(kubectl -n inari-e2e get secret e2e-submitter-token -o jsonpath='{.data.token}' | base64 -d)"`.
+Every run archives candidate JSON, JUnit, native diagnostics, and a run manifest
+in the Garage bucket at `e2e/<workflow-uid>/`.
 
 ### LitmusChaos legs (`mode=weekly`, W9)
 
@@ -288,8 +270,7 @@ one or all five; `negative-control` is manual-only and intentionally red.
 See [`scripts/e2e/chaos/README.md`](../../scripts/e2e/chaos/README.md) for the
 exact scenario contracts, submit command, native score/JUnit semantics, S3
 evidence, and break-glass cleanup. Every leg runs under the existing
-`e2e-env-lock`, and its JUnit joins the same unconditional ReportPortal
-launch even when the leg fails.
+`e2e-env-lock`, and its JUnit is archived to S3 even when the leg fails.
 
 The scheduled cron remains `weekly-suite=load` until the stability and reset
 gates in that runbook are both satisfied. In particular, the current
@@ -305,9 +286,8 @@ this independent signal. Fuzz is **never** selected by release, edge, upgrade,
 smoke, or weekly modes and never blocks a release.
 
 - **Exact contract:** an ORAS init container pulls
-  `ghcr.io/7k-inari/inari-server-openapi:<server-image>` and requires
-  `dist/openapi.yaml`. There is no fallback to `edge`; a missing tag means the
-  publish pipeline or manual submit is wrong.
+  `ghcr.io/7k-inari/inari-server-openapi@<locked-digest>` and requires
+  `dist/openapi.yaml`. Missing artifacts or a digest mismatch fail closed.
 - **Contained writes:** the runner ensures `e2e-<uid>-fuzz` once and forces
   every `{org}` path to it. DELETE, membership/team/role/RBAC mutations, and
   the global catalog sync are disabled. `createTenant` itself is excluded to
@@ -318,8 +298,7 @@ smoke, or weekly modes and never blocks a release.
   initially accepted because Huma does not declare every deliberate
   rejection. One worker, 10 req/s, 25 examples/operation/round, 25 failures max,
   and a 20-minute engine budget fit inside the leg's 40-minute deadline.
-- **Results:** JUnit lands at `e2e/<uid>/fuzz/junit.xml` and enters the same
-  ReportPortal launch through the optional `fuzz-junit` exit-handler input.
+- **Results:** JUnit lands at `e2e/<uid>/fuzz/junit.xml`.
   The VCR cassette, JSON verdict, exact schema/config, and `st replay` crash
   files live under `e2e/<uid>/fuzz/report/`; see `scripts/e2e/fuzz/README.md`
   for replay and safety details.
@@ -328,96 +307,37 @@ A manual acceptance run submits the whole nightly workflow (there is no
 fuzz-only bypass around the functional suites):
 
 ```
-argo submit --from workflowtemplate/e2e-stack -n inari-e2e \
-  -p mode=nightly -p charts-ref=<bundle-sha> -p server-image=edge
+gh workflow run e2e-nightly.yaml --repo 7K-Inari/inari-release-bundle
 ```
 
 ### Upgrade leg (`mode=upgrade`, W5)
 
-The highest-value phase-2 extension (plan §10): catches the DB-migration
-breakage class (cf. migration-0029 — a candidate migration breaking on data
-written by the previous version). One run:
+The upgrade leg catches migration breakage on data written by a previous
+stable release. It is **dispatch-only and non-gating** until its activation
+criteria are reviewed. Every run has two independent, explicit inputs:
 
-1. `resolve-previous` resolves the previous stable artifact set: latest
-   stable release git tag per chart (`inari-server-vX.Y.Z` /
-   `inari-console-vX.Y.Z` — byte-identical to the published OCI charts;
-   strict semver only, edge `-<sha>` tags never match) + that tag's
-   `appVersion` as the image. **Fallback while no stable inari-server chart
-   release exists:** the server chart falls back to `charts-ref` and the
-   image to the latest stable ghcr tag. `upgrade-from-server-image` /
-   `upgrade-from-console-image` parameters pin the baseline explicitly
-   (drills, debugging).
-2. `env-prep-previous` deploys that set (non-HA), same patch/wait/probe
-   machinery as the candidate env-prep.
-3. `upgrade-fixture` creates a tenant org **written by the old version**
-   (`e2e-<uid>-upgrade` — reaped by the janitor like any suite org). The
-   full Go seed does NOT run on the old stack: the latest stable server
-   (3.0.0) predates the roles/membership APIs it exercises.
-4. Candidate `env-prep` → `seed` → `agent-ensure` → the suite legs re-run
-   the **gate selection** (taxonomy §3) against the upgraded stack.
-5. `upgrade-assert` proves the fixture tenant survived (read-only) and emits
-   the leg's synthetic JUnit (`upgrade` testsuite → the run's ReportPortal
-   launch; `e2e/<uid>/upgrade/junit.xml` in S3).
+- the selected immutable **RC candidate** from the reviewed lock; and
+- a **previous-stable baseline** (`previous-server-ref`,
+  `previous-console-ref`, `previous-server-image`, `previous-console-image`).
 
-Migration semantics that make this safe on a shared env (goose v3,
-empirically verified against v3.29.0): an old binary treats a **newer**
-database as a no-op (`Up()` ignores applied versions absent from its
-filesystem), and failed migrations roll back transactionally — there is no
-golang-migrate-style dirty flag, so a broken-migration run does not poison
-the env. All 39 migrations run in transactions (no `NO TRANSACTION`).
-
-**Non-gating**: nothing submits `mode=upgrade` from a gate. The
-`e2e-upgrade` CronWorkflow ships **suspended**; unsuspend it once the first
-*post-sunset* stable inari-server release ships (the pre-sunset 3.0.0
-baseline cannot serve the fixture: no roles/membership APIs, and the
-operator CRDs it provisioned through are gone). The release-gating flip —
-a second `argo submit --wait` with `mode=upgrade` in `release-e2e.yaml` —
-is a deliberate follow-up after ~2 weeks of stable runs.
-
-**Broken-migration drill** (acceptance + future drills). Two rules first:
-
-- **The previous and candidate images must differ.** Same-image "upgrades"
-  produce no rollout, so goose never re-runs and a sabotage would go
-  undetected. Any two post-sunset edge tags work (e.g. previous
-  `4.0.0-282b7a5`, candidate `4.0.0-fc36dbf`); published-image pairs
-  straddling a real migration boundary only exist once a new migration
-  lands on inari-server main (the legs then exercise it for real).
-- Schedule drills clear of the 03:17Z nightly window.
-
-Submit with a deterministic sabotage window:
+The baseline never falls back to the candidate and the candidate never falls
+back to stable. Start a run with:
 
 ```
-argo submit --from workflowtemplate/e2e-stack -n inari-e2e -p mode=upgrade \
-  -p upgrade-from-server-image=<prev> -p upgrade-from-console-image=<prev> \
-  -p server-image=<candidate> -p server-src-ref=<sha> \
-  -p upgrade-drill-pause-minutes=15
+gh workflow run e2e-upgrade.yaml --repo 7K-Inari/inari-release-bundle   -f previous-server-ref=inari-server-vX.Y.Z   -f previous-console-ref=inari-console-vX.Y.Z   -f previous-server-image=X.Y.Z   -f previous-console-image=X.Y.Z
 ```
 
-During the pause, sabotage the candidate's migration re-run — e.g. force
-migration `0039` to re-execute against a pre-claimed index name (adjust the
-version/object to the current max migration):
+The DAG deploys the baseline, writes an `e2e-<uid>-upgrade` fixture, converges
+to the RC candidate, re-runs the gate selection, and asserts fixture survival.
+Its synthetic `upgrade` JUnit and all other evidence remain at
+`e2e/<uid>/upgrade/` and the other suite prefixes.
 
-```
-primary=$(kubectl -n inari-e2e get pod -l cnpg.io/cluster=postgresql,cnpg.io/instanceRole=primary -o jsonpath='{.items[0].metadata.name}')
-kubectl -n inari-e2e exec "$primary" -c postgres -- psql -U postgres -d inari -c "
-  DROP INDEX tenant_git_repos_repo_provider_key;
-  DELETE FROM goose_db_version WHERE version_id = 39;
-  CREATE INDEX tenant_git_repos_repo_provider_key ON tenant_git_repos (repo);"
-```
-
-The candidate server then crashloops on migration 0039 (`relation ...
-already exists`) → the app never goes Healthy → `env-prep` fails the run;
-the ReportPortal launch lands FAILED with the run-outcome anchor. Expected
-failure signature in the server logs:
-`db: migrate: ... partial migration error (type:sql,version:39)`.
-
-**Benign variant** (proves migrations *execute* on the upgrade path and
-succeed): same procedure minus the decoy `CREATE INDEX` — the candidate
-re-applies 0039 cleanly and the leg goes green.
-
-**Recovery** (no poisoned state — goose rolled the failed migration back):
-drop the decoy (`DROP INDEX tenant_git_repos_repo_provider_key;`) and let
-the next run re-converge; the candidate re-applies 0039 cleanly.
+Goose migrations run transactionally. An old binary treats a newer database as
+a no-op, while a failed migration rolls back instead of poisoning the shared
+environment. Drills must use different previous/candidate images so the
+rollout actually re-executes migrations. A deliberate sabotage is expected to
+fail the run and leave a run-outcome JUnit; remove the sabotage and rerun a
+fresh candidate to recover. Never reuse the negative control as a green check.
 
 ## Ownership / boundaries
 
