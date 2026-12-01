@@ -64,6 +64,22 @@ check "console appVersion bumped (v stripped)" "appVersion: 2.5.0" "$(grep '^app
 check "console bundle.tag bumped" "  tag: 2.5.0" "$(sed -n '/^bundle:/,/^[a-z]/p' charts/inari-console/values.yaml | grep '^  tag:')"
 check "console image.tag untouched" "  tag: should-not-change" "$(grep -A1 '^image:' charts/inari-console/values.yaml | grep 'tag:')"
 
+# --- RC bumps use the same appVersion/bundle.tag contract --------------------
+out="$(bash "$script" inari-server 3.2.0-rc.1)"
+check "server RC bump reports changed" "changed=true" "$(echo "$out" | tail -1)"
+check "server RC appVersion bumped" "appVersion: 3.2.0-rc.1" "$(grep '^appVersion:' charts/inari-server/Chart.yaml)"
+out="$(bash "$script" inari-server v3.2.0-rc.1)"
+check "server RC bump is idempotent with leading v" "changed=false" "$(echo "$out" | tail -1)"
+out="$(bash "$script" inari-console v2.6.0-rc.10)"
+check "console RC bump reports changed" "changed=true" "$(echo "$out" | tail -1)"
+check "console RC appVersion bumped" "appVersion: 2.6.0-rc.10" "$(grep '^appVersion:' charts/inari-console/Chart.yaml)"
+check "console RC bundle.tag bumped" "  tag: 2.6.0-rc.10" "$(sed -n '/^bundle:/,/^[a-z]/p' charts/inari-console/values.yaml | grep '^  tag:')"
+
+for bad in 3.2.0-rc.0 3.2.0-rc.01 3.2.0-rc 3.2.0-beta.1 03.2.0 edge main-abc latest; do
+  bash "$script" inari-server "$bad" 2>/dev/null
+  check "bad channel/version $bad exits 1" "1" "$?"
+done
+
 # --- case 4: unknown chart rejected -----------------------------------------
 bash "$script" inari-platform 1.0.0 2>/dev/null
 check "unknown chart exits 1" "1" "$?"
