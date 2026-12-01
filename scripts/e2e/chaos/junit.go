@@ -77,7 +77,7 @@ func seconds(duration time.Duration) string {
 }
 
 // WriteJUnit always emits concrete testcases with numeric time attributes;
-// ReportPortal's importer rejects skipped/empty-time synthetic entries.
+// Keep synthetic entries portable across strict JUnit consumers.
 func (r *Report) WriteJUnit(path string) error {
 	if len(r.Checks) == 0 {
 		r.Add("driver outcome", errors.New("driver produced no checks"), "missing checks is a driver failure")

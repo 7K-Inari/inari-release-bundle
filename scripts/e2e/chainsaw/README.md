@@ -47,7 +47,7 @@ chainsaw test --config scripts/e2e/chainsaw/.chainsaw.yaml \
   (the bash wrappers pass `--namespace "$NAMESPACE"`).
 - Select a subset by label, e.g. the PostSync-hook smoke selection:
   `--selector e2e.inari.io/set=smoke`.
-- JUnit XML (one testcase per Test, for ReportPortal per plan §3.4) is
+- JUnit XML (one testcase per Test, for portable S3 evidence) is
   enabled in `.chainsaw.yaml` (`reportFormat: XML`, report name `junit`).
   The bash wrappers write it to `scripts/e2e/chainsaw/reports/junit.xml`
   (gitignored; the wrapper creates the dir); override with

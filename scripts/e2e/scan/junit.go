@@ -9,7 +9,7 @@ import (
 
 // JUnit wrapper for the gate (result contract: docs/e2e/test-taxonomy.md §5 —
 // the scan leg emits a small synthetic JUnit that the workflow's exit-handler
-// imports into the run's ReportPortal launch). The testsuite carries the
+// archives with the run's portable evidence). The testsuite carries the
 // taxonomy's `security` surface label as its name.
 
 type junitTestsuite struct {
@@ -82,7 +82,7 @@ func (r ImageResult) failure(threshold int, runID string) *junitFailure {
 
 // WriteJUnit writes the synthetic security testsuite. Called on EVERY outcome
 // — including configuration errors — so a failed gate still lands in
-// ReportPortal (hard rule 8/10: aborted/failed runs still report).
+// portable JUnit evidence (hard rule 8/10: aborted/failed runs still report).
 func WriteJUnit(path string, results []ImageResult, threshold int, runID string) error {
 	suite := junitTestsuite{
 		Name:  "security",

@@ -34,13 +34,13 @@ the `ghcr-proxy` proxy-cache project on `harbor.7kgroup.org`):
 5. **Fail** when the aggregate Critical count exceeds
    `SCAN_CRITICAL_THRESHOLD` (default 0) and always write the synthetic
    **`security` JUnit** (`OUT_DIR/junit.xml`) — including configuration
-   errors, so a failed gate still lands in the run's ReportPortal launch.
+   errors, so a failed gate still lands in the run's S3 evidence.
 
 ## Configuration (env)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HARBOR_API` | `http://harbor-core.harbor.svc.cluster.local/api/v2.0` | Harbor API base — in-cluster service DNS by default: the release gate never depends on the public gateway/DNS/TLS path (exit-handler `RP_ENDPOINT` precedent). Overrides exist for out-of-cluster debugging. |
+| `HARBOR_API` | `http://harbor-core.harbor.svc.cluster.local/api/v2.0` | Harbor API base — in-cluster service DNS by default, independent of the public gateway. Overrides exist for out-of-cluster debugging. |
 | `HARBOR_REGISTRY` | `http://harbor-core.harbor.svc.cluster.local` | `/v2/` + `/service/token` endpoint (priming pull; core proxies to the registry) |
 | `HARBOR_PROJECT` | `ghcr-proxy` | proxy-cache project |
 | `HARBOR_ROBOT_USERNAME` / `HARBOR_ROBOT_TOKEN` | — (required) | robot account (ESO secret `harbor-scanner`; missing = loud config failure, never a silent skip) |
