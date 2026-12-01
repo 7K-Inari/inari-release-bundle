@@ -451,6 +451,9 @@ function makeIo(bundleRoot) {
       if (head !== ref) throw new Error(`bundle checkout HEAD ${head} does not match candidate ${ref}`);
       const directory = await mkdtemp(join(tmpdir(), "inari-rc-chart-"));
       try {
+        // A fresh GitHub checkout has no charts/ dependencies. Match the real
+        // publisher before hashing the package (notably inari-server).
+        await run("helm", ["dependency", "build", join(bundleRoot, path)]);
         await run("helm", ["package", join(bundleRoot, path), "--destination", directory]);
         const files = await readdir(directory);
         if (files.length !== 1 || !files[0].endsWith(".tgz")) throw new Error(`unexpected Helm package output for ${path}`);
