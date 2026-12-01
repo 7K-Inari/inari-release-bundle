@@ -120,4 +120,12 @@ Close superseded RC PRs without deleting published evidence. Stop stale Argo run
 
 ## Live rehearsal handoff (2026-12-01)
 
-Repository tests and static workflow/Argo validation do not prove a live release. No RC PR, artifact, or E2E success is claimed here. The first unexecuted live step is for an owner to configure/validate `RELEASE_PLEASE_TOKEN` and `ARGO_TOKEN`, then enable the server RC window as described above. Capture real PR/artifact URLs, the generated lock/candidate ID, opened and synchronize check runs, Argo UID/S3 evidence, and stale-run supersession before enabling required checks or merging any RC PR.
+Repository tests and static workflow/Argo validation do not prove a live release. No RC artifact or E2E success is claimed here. Implementation PRs are open separately:
+
+- [Bundle #185](https://github.com/7K-Inari/inari-release-bundle/pull/185)
+- [Server #236](https://github.com/7K-Inari/inari-server/pull/236)
+- [Agent #99](https://github.com/7K-Inari/inari-agent/pull/99)
+- [UI #234](https://github.com/7K-Inari/inari-ui/pull/234)
+- [Docs #30](https://github.com/7K-Inari/inari-docs/pull/30)
+
+The first unexecuted live step is human review/merge of those implementation PRs. An owner must then configure/validate `RELEASE_PLEASE_TOKEN` and `ARGO_TOKEN` before enabling the server RC window as described above. Capture real RC PR/artifact URLs, the generated lock/candidate ID, opened and synchronize check runs, Argo UID/S3 evidence, and stale-run supersession before enabling required checks or merging any RC PR.
