@@ -23,7 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
-      docs_only: ${{ steps.gate.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -48,20 +47,6 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
-          # Docs/markdown-only merges can't affect the stack — they skip the
-          # edge e2e trigger (queued runs delayed a verification ~40min on
-          # 2026-11-06). Same fail-safe rule as release-e2e's gate detection:
-          # only skip when EVERY changed file is ignorable. Edge chart
-          # publishing still runs; only the Argo e2e submission is skipped.
-          docs_only=false
-          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            if ! git diff --name-only "$BEFORE" "$GITHUB_SHA" \
-                | grep -qvE '^(docs/|.*\.md$|LICENSE$|\.gitignore$)'; then
-              docs_only=true
-              echo "docs-only change ($BEFORE..$GITHUB_SHA) — e2e-trigger will skip"
-            fi
-          fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   resolve:
     needs: gate
@@ -157,55 +142,3 @@ jobs:
           else
             gh release create edge --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
           fi
-
-  e2e-trigger:
-    # Fire-and-forget edge e2e on the persistent environment (e2e migration
-    # W3b): gate label selection (p0||smoke)&&!quarantine against THIS merge's
-    # charts + the moving edge component images, cosign off (unsigned edge
-    # images). The Argo run is the signal; publishing above must not depend
-    # on it. Skips cleanly when the submitter token is not wired yet, and on
-    # docs-only merges (gate.docs_only — nothing to verify on the env).
-    needs: [gate, resolve, publish]
-    if: always() && needs.gate.outputs.docs_only != 'true' && needs.resolve.outputs.matrix != '' && needs.resolve.outputs.matrix != '[]' && needs.publish.result != 'failure'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      ARGO_SERVER: argo-workflows.7kgroup.org:443
-      ARGO_SECURE: "true"
-      # gRPC does not survive the istio internet gateway (probed 2026-11-06);
-      # the HTTP/1.1 gateway API is verified working.
-      ARGO_HTTP1: "true"
-      ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}
-    steps:
-      - name: Install argo CLI
-        run: |
-          set -euo pipefail
-          curl -sfL -o argo.gz https://github.com/argoproj/argo-workflows/releases/download/v4.1.6/argo-linux-amd64.gz
-          gunzip -f argo.gz
-          chmod +x argo
-          sudo mv argo /usr/local/bin/argo
-
-      - name: Submit e2e-stack (mode=edge, fire-and-forget)
-        env:
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          if [ -z "$ARGO_TOKEN" ]; then
-            echo "::warning::repo secret ARGO_TOKEN not set — skipping the edge e2e trigger"
-            echo "(harvest e2e-submitter-token from ns inari-e2e into repo secrets; see release-e2e.yaml header)"
-            exit 0
-          fi
-          name=$(argo submit --from workflowtemplate/e2e-stack -n inari-e2e \
-            -p mode=edge \
-            -p charts-ref="$GITHUB_SHA" \
-            -p server-image=edge \
-            -p console-image=edge \
-            -p agent-image=edge \
-            -p server-src-ref=main \
-            -p cosign-verify=false \
-            -p include-quarantined=false \
-            -p reportportal-launch="edge-$RUN_ID" \
-            -o name)
-          echo "submitted $name"
-          echo "watch: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$name"
-          echo "reportportal: launch edge-$RUN_ID — https://reportportal.7kgroup.org/ui/#inari-e2e/launches/all (JUnit imports at run end)"

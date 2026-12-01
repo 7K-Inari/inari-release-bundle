@@ -13,6 +13,37 @@ import (
 	"testing"
 )
 
+func TestConsoleBundleTag(t *testing.T) {
+	validDigest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{name: "stable", value: "2.8.0"},
+		{name: "RC", value: "2.8.0-rc.1"},
+		{name: "digest-pinned RC", value: "2.8.0-rc.10@" + validDigest},
+		{name: "missing", value: "", wantErr: true},
+		{name: "edge", value: "edge", wantErr: true},
+		{name: "main", value: "main-abcdef", wantErr: true},
+		{name: "latest", value: "latest", wantErr: true},
+		{name: "beta", value: "2.8.0-beta.1", wantErr: true},
+		{name: "zero RC", value: "2.8.0-rc.0", wantErr: true},
+		{name: "bad digest", value: "2.8.0-rc.1@sha256:bad", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CONSOLE_BUNDLE_TAG", tc.value)
+			got, err := consoleBundleTag()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("consoleBundleTag() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && got != tc.value {
+				t.Fatalf("consoleBundleTag() = %q, want %q", got, tc.value)
+			}
+		})
+	}
+}
+
 func TestSplitImage(t *testing.T) {
 	for _, tc := range []struct {
 		image    string

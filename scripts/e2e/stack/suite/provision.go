@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -50,26 +51,26 @@ import (
 // ProvisionConfig carries the env knobs the script used to own. Names match
 // golden-path.sh exactly so the workflow env passes through unchanged.
 type ProvisionConfig struct {
-	Namespace         string
-	Tenant            string
-	Toolbox           string
-	ClusterName       string
-	KeepCluster       bool
-	HA                bool
-	CacheBackend      string // memory|redis (default memory; redis when HA)
-	ServerImage       string
-	AgentImage        string
-	VaultDevToken     string
-	KindNodeImage     string // KIND_NODE_IMAGE (default: pinned kindest/node)
-	AdoptCluster      bool   // E2E_ADOPT_CLUSTER=1 — reuse a pre-created cluster
-	GitHostDir        string // GIT_HOST_DIR — fixed git root (CI pre-created cluster)
-	RepoRoot          string // HELM_CHARTS_DIR
-	PlatformChartDir  string
-	ServerChartDir    string
-	ConsoleChartDir   string
-	AgentChartDir     string
-	ServerReplicas    int
-	OpenFGAReplicas   int
+	Namespace        string
+	Tenant           string
+	Toolbox          string
+	ClusterName      string
+	KeepCluster      bool
+	HA               bool
+	CacheBackend     string // memory|redis (default memory; redis when HA)
+	ServerImage      string
+	AgentImage       string
+	VaultDevToken    string
+	KindNodeImage    string // KIND_NODE_IMAGE (default: pinned kindest/node)
+	AdoptCluster     bool   // E2E_ADOPT_CLUSTER=1 — reuse a pre-created cluster
+	GitHostDir       string // GIT_HOST_DIR — fixed git root (CI pre-created cluster)
+	RepoRoot         string // HELM_CHARTS_DIR
+	PlatformChartDir string
+	ServerChartDir   string
+	ConsoleChartDir  string
+	AgentChartDir    string
+	ServerReplicas   int
+	OpenFGAReplicas  int
 }
 
 // Hub prerequisite pins (Phase 0 gitops gap). These MUST equal the
@@ -587,23 +588,38 @@ func installServer(c *ProvisionConfig) error {
 	return kube.RolloutStatus(c.Namespace, "deployment/inari-server", "180s")
 }
 
+func consoleBundleTag() (string, error) {
+	tag := strings.TrimSpace(os.Getenv("CONSOLE_BUNDLE_TAG"))
+	if tag == "" {
+		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG must explicitly select a stable or RC console bundle")
+	}
+	version, digest, pinned := strings.Cut(tag, "@")
+	versionPattern := regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$`)
+	if !versionPattern.MatchString(version) {
+		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG %q is not stable X.Y.Z or X.Y.Z-rc.N", tag)
+	}
+	if pinned && !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(digest) {
+		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG %q has an invalid digest", tag)
+	}
+	return tag, nil
+}
+
 // installConsole: stateless nginx SPA configured for the inari realm (smoke
 // level). Ported subtlety: the script verified the route via a host
 // port-forward; the provisioner curls the service DNS name from the toolbox
 // pod instead — same assertions (SPA index + config.js contents), no
 // port-forward fragility, consistent with every other HTTP call.
 func installConsole(c *ProvisionConfig) error {
-	// bundle.tag: the UI e2e asserts console behavior from inari-ui MAIN
-	// (access console, role engine — none of it is in the last pinned
-	// release), exactly like the server-under-test tracks the edge image.
-	// Default to the moving edge bundle; CONSOLE_BUNDLE_TAG pins a release
-	// for release-combo verification.
+	bundleTag, err := consoleBundleTag()
+	if err != nil {
+		return err
+	}
 	if err := helm.UpgradeInstall("inari-console", c.ConsoleChartDir,
 		"--namespace", c.Namespace,
 		"--set", "keycloakUrl=http://"+c.kcFQDN(),
 		"--set", "keycloakRealm=inari",
 		"--set", "nginx.corsOrigins={http://"+c.kcFQDN()+"}",
-		"--set", "bundle.tag="+envOr("CONSOLE_BUNDLE_TAG", "edge"),
+		"--set", "bundle.tag="+bundleTag,
 		"--wait", "--timeout", "5m"); err != nil {
 		return err
 	}
