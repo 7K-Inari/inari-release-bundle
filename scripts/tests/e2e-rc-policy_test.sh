@@ -46,6 +46,19 @@ check "server env has immutable chart bootstrap" grep -q 'targetRevision: inari-
 check "server env has no edge bootstrap image" not_in 'tag: edge' gitops/e2e/env/inari-server.yaml
 check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
 
+check "RC candidates declare stable component channel" grep -q 'componentChannel: "stable"' scripts/rc-candidate.mjs
+check "Argo independently requires stable components" grep -q 'componentChannel == "stable"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "chart sync accepts stable component versions only" grep -q 'components never emit RCs' scripts/chart-sync-bump.sh
+check "chart-sync dispatch inputs arrive through the environment" grep -q 'RAW_VERSION:' .github/workflows/chart-sync.yml
+check "scheduled reruns recover the first candidate artifact" grep -q 'rc-candidate-${GITHUB_RUN_ID}-1' .github/workflows/e2e-candidate.yaml
+check "scheduled reruns pin the recorded bundle tag" grep -q -- '--bundle-tag "$previous_tag"' .github/workflows/e2e-candidate.yaml
+check "invalid release channels reach fail-closed resolver after supersession" grep -q 'channel=invalid' .github/workflows/release-e2e.yaml
+check "stale Argo runs stop before candidate resolution" bash -c 'early=$(grep -n "Stop stale Argo runs before resolving" .github/workflows/e2e-candidate.yaml | cut -d: -f1); resolve=$(grep -n "Resolve and record one immutable candidate" .github/workflows/e2e-candidate.yaml | cut -d: -f1); [ -n "$early" ] && [ -n "$resolve" ] && [ "$early" -lt "$resolve" ]'
+check "resolve and exit both enrich final candidate evidence" bash -c '[ "$(grep -c "runContext.argo" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml)" -eq 2 ]'
+check "kubeproxy signature is verified by digest" grep -q 'inari-kubeproxy@\$KUBEPROXY_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "upgrade inputs are not interpolated into shell source" not_in 'upgrade-from-(server|console)-(ref|image)=\$\{\{' .github/workflows/e2e-candidate.yaml
+check "every caller grants first-attempt artifact reads" bash -c 'for f in .github/workflows/release-e2e.yaml .github/workflows/e2e-nightly.yaml .github/workflows/e2e-weekly.yaml .github/workflows/e2e-upgrade.yaml .github/workflows/e2e-candidate.yaml; do grep -q "^  actions: read" "$f" || exit 1; done'
+
 if (( failures > 0 )); then
   echo "$failures E2E RC policy check(s) failed" >&2
   exit 1

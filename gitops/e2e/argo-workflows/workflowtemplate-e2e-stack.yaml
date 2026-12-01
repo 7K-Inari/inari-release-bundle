@@ -88,6 +88,7 @@ spec:
         value: "false"
         enum: ["true", "false"]
       - name: candidate-channel
+        # Bundle chart channel only. Every component remains an exact stable release.
         value: rc
         enum: ["rc", "stable"]
       - name: candidate-id
@@ -100,7 +101,7 @@ spec:
         # Full bundle commit under test (PR head or published RC tag commit).
         value: ""
       - name: server-image
-        # Exact unprefixed stable or X.Y.Z-rc.N tag; deployment adds the digest.
+        # Exact unprefixed stable component tag; deployment adds the digest.
         value: ""
       - name: console-image
         value: ""
@@ -448,10 +449,10 @@ spec:
           [ "$COSIGN" = "true" ] || { echo "all candidate modes require cosign-verify=true" >&2; exit 1; }
           [ -n "$CANDIDATE_ID" ] && [ -n "$CANDIDATE_JSON" ] || { echo "candidate evidence is required" >&2; exit 1; }
           stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          rc='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*$'
+          # Only bundle charts have an RC channel. Every component artifact is
+          # an explicit stable release in both RC and stable bundle modes.
           for version in "$SERVER_IMAGE" "$CONSOLE_IMAGE" "$AGENT_IMAGE"; do
-            if [ "$CHANNEL" = rc ]; then echo "$version" | grep -qE "$rc" || { echo "invalid RC version $version" >&2; exit 1; }
-            else [ "$CHANNEL" = stable ] && echo "$version" | grep -qE "$stable" || { echo "invalid stable version $version" >&2; exit 1; }; fi
+            echo "$version" | grep -qE "$stable" || { echo "component versions must be stable X.Y.Z (got $version)" >&2; exit 1; }
           done
           for sha in "{{workflow.parameters.charts-ref}}" "$SERVER_SRC_REF" "$AGENT_SRC_REF" "$CONSOLE_SRC_REF"; do
             echo "$sha" | grep -qE '^[a-f0-9]{40}$' || { echo "candidate source refs must be full commits" >&2; exit 1; }
@@ -460,6 +461,8 @@ spec:
             '.runContext.argo = {workflowName: "{{workflow.name}}", workflowUid: "{{workflow.uid}}", s3Prefix: "e2e/{{workflow.uid}}/"}')
           printf %s "$CANDIDATE_JSON" | jq -e \
             --arg id "$CANDIDATE_ID" \
+            --arg channel "$CHANNEL" --arg stable "$stable" \
+            --arg lockhash "{{workflow.parameters.candidate-lock-hash}}" \
             --arg bundle "{{workflow.parameters.charts-ref}}" \
             --arg server "$SERVER_IMAGE" --arg serversha "$SERVER_SRC_REF" \
             --arg serverdigest "{{workflow.parameters.server-image-digest}}" \
@@ -469,11 +472,13 @@ spec:
             --arg chartdigest "{{workflow.parameters.agent-chart-digest}}" \
             --arg console "$CONSOLE_IMAGE" --arg consolesha "$CONSOLE_SRC_REF" \
             --arg consoledigest "{{workflow.parameters.console-image-digest}}" \
-            '.candidateId == $id and .bundle.sourceSha == $bundle and
-             .server.version == $server and .server.sourceSha == $serversha and .server.imageDigest == $serverdigest and
-             .agent.version == $agent and .agent.sourceSha == $agentsha and .agent.imageDigest == $agentdigest and
+            '.candidateId == $id and .channel == $channel and .componentChannel == "stable" and
+             .lockHash == $lockhash and .bundle.sourceSha == $bundle and
+             .server.version == $server and .server.sourceTag == ("v" + $server) and .server.sourceSha == $serversha and .server.imageDigest == $serverdigest and
+             .agent.version == $agent and .agent.sourceTag == ("v" + $agent) and .agent.sourceSha == $agentsha and .agent.imageDigest == $agentdigest and
              .agent.chartVersion == $chart and .agent.chartDigest == $chartdigest and
-             .console.version == $console and .console.sourceSha == $consolesha and .console.bundleDigest == $consoledigest' >/dev/null \
+             .console.version == $console and .console.sourceTag == ("v" + $console) and .console.sourceSha == $consolesha and .console.bundleDigest == $consoledigest and
+             (.console.serverContract | test($stable))' >/dev/null \
             || { echo "flattened parameters do not match candidate JSON" >&2; exit 1; }
           [ "$AGENT_IMAGE" = "{{workflow.parameters.agent-chart-version}}" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
           if [ "$MODE" = release ] || [ "$MODE" = upgrade ]; then
@@ -589,8 +594,8 @@ spec:
               path: /tmp/prev-console-image
 
     # --------------------------------------------------------- cosign-verify
-    # Release-only (when-gated). Verifies the three candidate images on
-    # ghcr.io (signatures live there, not in the Harbor proxy-cache), keyless
+    # Always on for candidate runs. Verifies server, kubeproxy, console, agent,
+    # and OpenAPI on ghcr.io (not the Harbor proxy-cache), keyless
     # against the component repos' GitHub Actions identity — ported from the
     # retired e2e-stack.yaml verify step.
     - name: cosign-verify
@@ -601,6 +606,8 @@ spec:
         env:
           - name: SERVER_DIGEST
             value: "{{workflow.parameters.server-image-digest}}"
+          - name: KUBEPROXY_DIGEST
+            value: "{{workflow.parameters.kubeproxy-image-digest}}"
           - name: CONSOLE_DIGEST
             value: "{{workflow.parameters.console-image-digest}}"
           - name: AGENT_DIGEST
@@ -624,6 +631,7 @@ spec:
               2>&1 | tee -a /artifacts/out/verify.log
           }
           verify "ghcr.io/7k-inari/inari-server@$SERVER_DIGEST" inari-server
+          verify "ghcr.io/7k-inari/inari-kubeproxy@$KUBEPROXY_DIGEST" inari-server
           verify "ghcr.io/7k-inari/inari-ui-bundle@$CONSOLE_DIGEST" inari-ui
           verify "ghcr.io/7k-inari/inari-agent@$AGENT_DIGEST" inari-agent
           verify "ghcr.io/7k-inari/inari-server-openapi@$OPENAPI_DIGEST" inari-server
@@ -2590,6 +2598,12 @@ spec:
             value: "{{workflow.parameters.candidate-json}}"
         source: |
           set -u
+          command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
+          # The exit handler writes the same S3 key as resolve. Re-enrich the
+          # original parameter so the final put cannot overwrite the resolver's
+          # candidate.json with a copy that lacks Argo submission metadata.
+          CANDIDATE_JSON=$(printf %s "$CANDIDATE_JSON" | jq -c \
+            '.runContext.argo = {workflowName: "{{workflow.name}}", workflowUid: "{{workflow.uid}}", s3Prefix: "e2e/{{workflow.uid}}/"}')
           echo "run: {{workflow.parameters.mode}} / {{workflow.uid}} (status {{workflow.status}})"
           echo "candidate: $CANDIDATE_ID lock=$LOCK_HASH"
           mkdir -p /artifacts/out

@@ -78,7 +78,7 @@ scripts/e2e/
 | Load suite (W7) | `load/` (k6 scenarios: permissions-cache, login-storm, provisioning-outbox — flat layout, vendored k6-summary; see `load/README.md`) + the `k6-run` legs in the e2e-stack WorkflowTemplate (`mode=weekly`) | k6-operator TestRuns on the e2e env (`harbor.7kgroup.org/ghcr-proxy/grafana/k6-operator` runner); locally any `k6 run` with the contract env vars | `.github/workflows/e2e-weekly.yaml` — Saturday 02:17 UTC or dispatch, resolving the selected RC before Argo submission | **No — never in PR or release gates** (hard rule 6); threshold breaches fail the weekly run (k6 nonzero exit) and are archived in S3 |
 | Chaos resilience (W9) | `chaos/` (stdlib Go driver, pinned Litmus 3.31.0 experiments/engines, Playwright marker reporter) + five sequential `chaos-run` legs and `chaos-rbac.yaml` | `go test ./...` and `node --test reporter.test.mjs` in `chaos/`; live: `argo submit --from workflowtemplate/e2e-stack -n inari-e2e -p mode=weekly -p weekly-suite=chaos -p chaos-scenario=<scenario> -p ha=true ...` (see `chaos/README.md`) | manual chaos-only acceptance now; scheduled `weekly-suite=all` only after three green scheduled nightlies + latest scheduled k6 and an enabled restore-tested reset. Cron remains `load` until then | **No — never in PR or release gates**; each leg emits `chaos.<scenario>` JUnit/native score + S3 evidence. Manual negative-control intentionally fails then recovers |
 | kubectl access | `kubectl/kubectl-access.sh` | bash script (docker etcd + kube-apiserver; no kind) | not wired into CI yet | No — manual scenario |
-| kubectl tunnel (gateway) | `kubectl/kubectl-tunnel.sh` | bash script (docker etcd + kube-apiserver + Keycloak + postgres + OpenFGA + kubeproxy + tunnel-agent; no kind). Pulls both components from exact tag@digest inputs; local source builds require `ALLOW_SOURCE_BUILD=1`; asserts impersonation, 503 upgrade path, 410 kill-switch, per-cluster client revoke, max-lifetime reaper | the shared candidate workflow's `kubectl-tunnel` job (both RC images by digest, source checkouts at full locked commits) | No — nightly only, non-blocking |
+| kubectl tunnel (gateway) | `kubectl/kubectl-tunnel.sh` | bash script (docker etcd + kube-apiserver + Keycloak + postgres + OpenFGA + kubeproxy + tunnel-agent; no kind). Pulls both components from exact tag@digest inputs; local source builds require `ALLOW_SOURCE_BUILD=1`; asserts impersonation, 503 upgrade path, 410 kill-switch, per-cluster client revoke, max-lifetime reaper | the shared candidate workflow's `kubectl-tunnel` job (both stable component images by digest, source checkouts at full locked commits) | No — nightly only, non-blocking |
 
 ## Workflow call graph
 
@@ -102,8 +102,9 @@ Argo (cluster, ns inari-e2e)
 
 A Release PR update cancels its older GitHub run and stops older same-PR Argo
 submissions. Scheduled runs select only the highest published bundle RC that
-matches the reviewed component lock; before one exists they fail red and
-non-blocking rather than selecting stable.
+matches the reviewed stable-component lock; before one exists they fail red and
+non-blocking rather than selecting a stable bundle. Reruns reuse and revalidate
+the first attempt's recorded bundle tag.
 
 Artifacts live in the Garage S3 bucket (`argo-workflows-artifacts`,
 `e2e/<workflow-uid>/...`) with bucket-lifecycle retention. Candidate JSON is

@@ -212,7 +212,7 @@ lives in 7k-app-of-apps (W1).
 | `.github/workflows/e2e-candidate.yaml` | Shared GitHub resolver/submitter used by Release PR, nightly, weekly, and dispatch-only upgrade callers; Argo executes the exact supplied candidate |
 | `harbor-scanner-secret.yaml` | ESO ExternalSecret syncing the Harbor scan-gate robot credentials (Vault `inari-e2e/harbor-robot`); the scan gate fails LOUD until the owner provisions it — a release gate never silently skips (§Harbor scan gate) |
 | `workflowtemplate-e2e-janitor.yaml` + `cronworkflow-janitor.yaml` | Reap `e2e-*` orgs older than retention-days (contract invariant 6), skipping `e2e-org` + active runs; every 6h. Two identities: requests as dev-admin, approves as **e2e-ops** (lifecycle approvals are never self-decidable) |
-| `.github/workflows/e2e-nightly.yaml` | 03:17 UTC full surface incl. quarantined, signed RC artifacts, env-wide HA flip, and digest-pinned tunnel scenario |
+| `.github/workflows/e2e-nightly.yaml` | 03:17 UTC full surface incl. quarantined, RC bundle charts with signed stable components, env-wide HA flip, and digest-pinned tunnel scenario |
 | `.github/workflows/e2e-weekly.yaml` | Saturday 02:17 UTC `mode=weekly`, `weekly-suite=load` by default. Chaos activation gates are unchanged; load and chaos never become PR gates |
 | `cronworkflow-nightly-reset.yaml` | **Suspended placeholder** (restore-from-backup needs CNPG barman wiring in env-extras first) |
 | `semaphore-e2e-env-lock.yaml` | One permit — serializes every run against the single env |

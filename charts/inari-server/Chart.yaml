@@ -31,3 +31,7 @@ dependencies:
     version: 0.88.0
     repository: https://flipt-io.github.io/helm-charts
     condition: flipt.enabled
+
+annotations:
+  inari.io/release-channel: "stable"
+  inari.io/candidate-lock-hash: ""

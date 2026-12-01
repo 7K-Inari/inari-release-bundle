@@ -25,6 +25,7 @@ on:
         default: rc-candidate.lock.json
 
 permissions:
+  actions: read
   contents: read
   packages: read
   pull-requests: write
@@ -59,21 +60,22 @@ jobs:
           DISPATCH_LOCK: ${{ inputs.lock-path }}
         run: |
           set -euo pipefail
+          out() { printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; }
           if [ "$EVENT" = workflow_dispatch ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "channel=$DISPATCH_CHANNEL" >> "$GITHUB_OUTPUT"
-            echo "bundle-ref=$DISPATCH_REF" >> "$GITHUB_OUTPUT"
-            echo "lock-path=$DISPATCH_LOCK" >> "$GITHUB_OUTPUT"
+            out "run=true"
+            out "channel=$DISPATCH_CHANNEL"
+            out "bundle-ref=$DISPATCH_REF"
+            out "lock-path=$DISPATCH_LOCK"
             exit 0
           fi
           if [ "$HEAD_REPO" != "$REPO" ]; then
             echo "fork PR: skipping without secrets"
-            echo "run=false" >> "$GITHUB_OUTPUT"
+            out "run=false"
             exit 0
           fi
           if [[ "$HEAD_REF" != release-please--* ]]; then
             echo "not a release-please PR: skipping"
-            echo "run=false" >> "$GITHUB_OUTPUT"
+            out "run=false"
             exit 0
           fi
           version=$(awk '/^version:/ {print $2; exit}' charts/inari-server/Chart.yaml)
@@ -81,12 +83,16 @@ jobs:
           rc='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*$'
           if [[ "$version" =~ $rc ]]; then channel=rc;
           elif [[ "$version" =~ $stable ]]; then channel=stable;
-          else echo "::error::mixed or invalid chart version $version"; exit 1;
+          else
+            # Continue into the shared workflow so its early supersession step
+            # stops stale Argo runs; resolver validation then fails closed.
+            echo "::error::mixed or invalid chart version $version"
+            channel=invalid
           fi
-          echo "run=true" >> "$GITHUB_OUTPUT"
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "bundle-ref=$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          echo "lock-path=rc-candidate.lock.json" >> "$GITHUB_OUTPUT"
+          out "run=true"
+          out "channel=$channel"
+          out "bundle-ref=$HEAD_SHA"
+          out "lock-path=rc-candidate.lock.json"
 
   candidate:
     if: needs.classify.outputs.run == 'true'

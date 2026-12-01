@@ -9,3 +9,7 @@ appVersion: 2.0.0
 maintainers:
   - name: 7K-Inari
     url: https://github.com/7K-Inari
+
+annotations:
+  inari.io/release-channel: "stable"
+  inari.io/candidate-lock-hash: ""

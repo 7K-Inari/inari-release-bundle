@@ -21,15 +21,16 @@ func TestConsoleBundleTag(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "stable", value: "2.8.0"},
-		{name: "RC", value: "2.8.0-rc.1"},
-		{name: "digest-pinned RC", value: "2.8.0-rc.10@" + validDigest},
+		{name: "digest-pinned stable", value: "2.8.0@" + validDigest},
+		{name: "component RC", value: "2.8.0-rc.1", wantErr: true},
+		{name: "digest-pinned component RC", value: "2.8.0-rc.10@" + validDigest, wantErr: true},
 		{name: "missing", value: "", wantErr: true},
 		{name: "edge", value: "edge", wantErr: true},
 		{name: "main", value: "main-abcdef", wantErr: true},
 		{name: "latest", value: "latest", wantErr: true},
 		{name: "beta", value: "2.8.0-beta.1", wantErr: true},
 		{name: "zero RC", value: "2.8.0-rc.0", wantErr: true},
-		{name: "bad digest", value: "2.8.0-rc.1@sha256:bad", wantErr: true},
+		{name: "bad digest", value: "2.8.0@sha256:bad", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CONSOLE_BUNDLE_TAG", tc.value)

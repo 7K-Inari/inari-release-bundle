@@ -22,6 +22,19 @@ assert.equal(stable.determineReleaseType(Version.parse("1.2.4-rc.3"), fix).bump(
 assert.equal(stable.determineReleaseType(Version.parse("1.2.3"), fix).bump(Version.parse("1.2.3")).toString(), "1.2.4");
 console.log("release-please 17.6.0: rc.1 → rc.2 → rc.3 and stable-base promotion verified");
 
+const { CommitSplit } = await import(pathToFileURL(join(installRoot, "node_modules/release-please/build/src/util/commit-split.js")));
+const chartPaths = ["charts/inari-platform", "charts/inari-server", "charts/inari-console", "charts/inari-platform-graphs"];
+const split = new CommitSplit({ includeEmpty: true, packagePaths: chartPaths });
+const rootOnly = split.split([{ files: ["release-please-config.json", "rc-candidate.lock.json"] }]);
+for (const path of chartPaths) {
+  assert.equal((rootOnly[path] || []).length, 0, `${path}: root-only metadata unexpectedly became a chart release`);
+}
+const annotations = split.split([{ files: chartPaths.map((path) => `${path}/Chart.yaml`) }]);
+for (const path of chartPaths) {
+  assert.equal(annotations[path].length, 1, `${path}: tracked chart metadata must trigger a release candidate`);
+}
+console.log("release-please grouped packages ignore root-only config/lock commits and include chart annotation changes");
+
 const schema = JSON.parse(readFileSync(join(installRoot, "node_modules/release-please/schemas/config.json"), "utf8"));
 const ajv = new Ajv({ strict: false, allErrors: true });
 const validate = ajv.compile(schema);

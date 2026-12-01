@@ -66,9 +66,11 @@ function validateComponent(component, name, channel) {
   if (!SHA.test(sourceSha)) throw new Error(`${name}.sourceSha must be a full lowercase commit`);
 }
 
-function validateLock(lock, channel) {
+function validateLock(lock) {
   if (lock?.schemaVersion !== 1) throw new Error("candidate lock schemaVersion must be 1");
-  for (const name of ["server", "agent", "console"]) validateComponent(lock[name], name, channel);
+  // RCs exist only for bundle charts. Components are always explicit stable
+  // releases, regardless of whether the bundle itself is RC or stable.
+  for (const name of ["server", "agent", "console"]) validateComponent(lock[name], name, "stable");
   for (const [name, fields] of Object.entries({
     server: ["imageDigest", "kubeproxyDigest", "openApiDigest"],
     agent: ["imageDigest", "chartDigest"],
@@ -98,10 +100,20 @@ function sectionScalar(text, section, key, path) {
   for (let index = start + 1; index < lines.length; index += 1) {
     const line = lines[index];
     if (line && !/^\s/.test(line)) break;
-    const match = line.match(new RegExp(`^\\s+${key}:\\s*["']?([^\\s"'#]+)`));
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = line.match(new RegExp(`^\\s+${escapedKey}:\\s*["']?([^\\s"'#]+)`));
     if (match) return match[1];
   }
   throw new Error(`${path}: missing ${section}.${key}`);
+}
+
+function optionalSectionScalar(text, section, key, path) {
+  try {
+    return sectionScalar(text, section, key, path);
+  } catch (error) {
+    if (error.message.includes(": missing")) return null;
+    throw error;
+  }
 }
 
 async function readBundle(io, ref, channel) {
@@ -112,17 +124,22 @@ async function readBundle(io, ref, channel) {
     const name = basename(path);
     const version = scalar(text, "version", chartPath);
     try {
-      if (channel === "stable" || name === "inari-server" || name === "inari-console") {
-        validateVersion(version, channel);
-      } else if (!STABLE.test(version)) {
-        validateVersion(version, "rc");
-      }
+      validateVersion(version, channel);
     } catch (error) {
       throw new Error(`${chartPath}: invalid chart version: ${error.message}`);
+    }
+    // Older stable tags predate the annotation and remain repairable. RCs must
+    // carry explicit channel metadata; no RC default is inferred.
+    const releaseChannel = optionalSectionScalar(text, "annotations", "inari.io/release-channel", chartPath)
+      || (channel === "stable" ? "stable" : "<missing>");
+    if (releaseChannel !== channel) {
+      throw new Error(`${chartPath}: release-channel ${releaseChannel} does not match ${channel}`);
     }
     charts[name] = {
       version,
       appVersion: scalar(text, "appVersion", chartPath),
+      releaseChannel,
+      candidateLockHash: optionalSectionScalar(text, "annotations", "inari.io/candidate-lock-hash", chartPath),
     };
   }
   const consoleValuesPath = "charts/inari-console/values.yaml";
@@ -145,8 +162,8 @@ function checkBundleSelection(bundle, selection, channel) {
   if (bundle.consoleTag !== selection.console.version) {
     throw new Error(`inari-console bundle.tag ${bundle.consoleTag} does not match selected console ${selection.console.version}`);
   }
-  if (channel === "stable" && bundle.agentRecommended !== selection.agent.version) {
-    throw new Error(`stable agent recommendation ${bundle.agentRecommended} does not match ${selection.agent.version}`);
+  if (bundle.agentRecommended !== selection.agent.version) {
+    throw new Error(`${channel} agent recommendation ${bundle.agentRecommended} does not match ${selection.agent.version}`);
   }
 }
 
@@ -189,8 +206,8 @@ async function verifySelection(selection, io) {
   }
 }
 
-export async function selectionFromVersions(versions, channel, io) {
-  for (const name of ["server", "agent", "console"]) validateVersion(versions[name], channel);
+export async function selectionFromVersions(versions, io) {
+  for (const name of ["server", "agent", "console"]) validateVersion(versions[name], "stable");
   const selection = { schemaVersion: 1 };
   for (const name of ["server", "agent", "console"]) {
     const version = versions[name];
@@ -211,7 +228,7 @@ export async function selectionFromVersions(versions, channel, io) {
     chartDigest: await io.resolveDigest(`ghcr.io/7k-inari/charts/inari-agent:${versions.agent}`),
   });
   selection.console.bundleDigest = await io.resolveDigest(`ghcr.io/7k-inari/inari-ui-bundle:${versions.console}`);
-  return validateLock(selection, channel);
+  return validateLock(selection);
 }
 
 function parseBundleTag(tag) {
@@ -221,15 +238,19 @@ function parseBundleTag(tag) {
 }
 
 function compareRcVersions(left, right) {
-  const a = left.match(RC).slice(1, 5).map(Number);
-  const b = right.match(RC).slice(1, 5).map(Number);
+  // SemVer numeric identifiers are unbounded. Number would collapse distinct
+  // versions above MAX_SAFE_INTEGER and could select an older scheduled RC.
+  const a = left.match(RC).slice(1, 5).map((value) => BigInt(value));
+  const b = right.match(RC).slice(1, 5).map((value) => BigInt(value));
   for (let index = 0; index < a.length; index += 1) {
-    if (a[index] !== b[index]) return a[index] - b[index];
+    if (a[index] > b[index]) return 1;
+    if (a[index] < b[index]) return -1;
   }
   return 0;
 }
 
 async function selectScheduledBundle(selection, io) {
+  const expectedLockHash = sha256(canonicalJson(selection));
   const tags = (await io.listBundleTags())
     .map((tag) => ({ tag, version: parseBundleTag(tag) }))
     .filter((entry) => entry.version)
@@ -241,6 +262,9 @@ async function selectScheduledBundle(selection, io) {
     if (bundle.charts["inari-server"].version !== entry.version) continue;
     try {
       checkBundleSelection(bundle, selection, "rc");
+      for (const chart of Object.values(bundle.charts)) {
+        if (chart.candidateLockHash !== expectedLockHash) throw new Error("candidate lock hash mismatch");
+      }
       return { ref, sourceTag: entry.tag, bundle };
     } catch {
       // A newer lock may select artifacts that this older bundle RC did not
@@ -280,12 +304,23 @@ export async function resolveCandidate(input, io) {
   let bundle;
 
   if (channel === "rc") {
-    selection = validateLock(input.lock, channel);
+    selection = validateLock(input.lock);
     lockHash = sha256(canonicalJson(selection));
     if (bundleRef) {
-      if (!SHA.test(bundleRef)) throw new Error("RC bundleRef must be the full PR head commit");
+      if (!SHA.test(bundleRef)) throw new Error("RC bundleRef must be a full bundle commit");
+      if (input.bundleTag) {
+        const version = parseBundleTag(input.bundleTag);
+        if (!version) throw new Error("bundleTag must be an immutable inari-server-vX.Y.Z-rc.N tag");
+        const actual = await io.resolveBundleTag(input.bundleTag);
+        if (actual !== bundleRef) throw new Error(`${input.bundleTag} resolves to ${actual}, not candidate ${bundleRef}`);
+        sourceTag = input.bundleTag;
+      }
       bundle = await readBundle(io, bundleRef, channel);
+      if (sourceTag && bundle.charts["inari-server"].version !== parseBundleTag(sourceTag)) {
+        throw new Error(`${sourceTag} does not match the inari-server chart version at ${bundleRef}`);
+      }
     } else {
+      if (input.bundleTag) throw new Error("bundleTag requires an explicit bundleRef");
       const scheduled = await selectScheduledBundle(selection, io);
       bundleRef = scheduled.ref;
       sourceTag = scheduled.sourceTag;
@@ -293,20 +328,30 @@ export async function resolveCandidate(input, io) {
     }
   } else {
     if (!bundleRef || !SHA.test(bundleRef)) throw new Error("stable mode requires an explicit bundleRef full commit");
+    if (input.bundleTag) throw new Error("stable mode does not accept an RC bundleTag");
     bundle = await readBundle(io, bundleRef, channel);
     selection = await selectionFromVersions({
       server: bundle.charts["inari-server"].appVersion,
       agent: bundle.agentRecommended,
       console: bundle.charts["inari-console"].appVersion,
-    }, channel, io);
+    }, io);
     lockHash = sha256(canonicalJson(selection));
   }
 
+  if (channel === "rc") {
+    for (const [name, chart] of Object.entries(bundle.charts)) {
+      if (chart.candidateLockHash !== lockHash) {
+        throw new Error(`${name} candidate-lock-hash ${chart.candidateLockHash || "<missing>"} does not match reviewed lock ${lockHash}`);
+      }
+    }
+  }
   checkBundleSelection(bundle, selection, channel);
   await verifySelection(selection, io);
   const uiPackage = await io.readUiPackage(selection.console.sourceSha);
-  if (uiPackage.inariServerSpecVersion !== selection.server.version) {
-    throw new Error(`console server contract ${uiPackage.inariServerSpecVersion || "<empty>"} does not match selected server ${selection.server.version}`);
+  try {
+    validateVersion(uiPackage.inariServerSpecVersion, "stable");
+  } catch (error) {
+    throw new Error(`console server contract must be a strict stable version: ${error.message}`);
   }
 
   for (const path of CHART_PATHS) {
@@ -324,8 +369,9 @@ export async function resolveCandidate(input, io) {
   evidence.console.serverContract = uiPackage.inariServerSpecVersion;
   const candidate = {
     schemaVersion: 1,
-    resolverVersion: 1,
+    resolverVersion: 2,
     channel,
+    componentChannel: "stable",
     lockHash,
     runContext: input.runContext || {},
     bundle: {
@@ -357,6 +403,7 @@ export function candidateMarkdown(candidate) {
     "",
     `- **Candidate ID:** \`${candidate.candidateId}\``,
     `- **Lock hash:** \`${candidate.lockHash}\``,
+    `- **Component channel:** \`STABLE\` (only bundle charts use the ${candidate.channel.toUpperCase()} channel)`,
     `- **Bundle source:** \`${candidate.bundle.sourceTag || candidate.bundle.sourceSha}\` (\`${candidate.bundle.sourceSha}\`)`,
     `- **UI/server contract:** \`${candidate.console.serverContract}\``,
     "",
@@ -429,6 +476,39 @@ function makeIo(bundleRoot) {
   };
 }
 
+export async function updateChartAnnotations(bundleRoot, annotations) {
+  // Channel and lock-hash annotations are reviewed chart metadata, not version
+  // overrides. Besides making the artifact self-describing, these tracked
+  // changes let release-please generate grouped proposals when only the RC
+  // channel or reviewed stable-component lock changes.
+  for (const path of CHART_PATHS) {
+    const file = join(bundleRoot, path, "Chart.yaml");
+    const lines = (await readFile(file, "utf8")).split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    let start = lines.findIndex((line) => line === "annotations:");
+    if (start < 0) {
+      lines.push("", "annotations:");
+      start = lines.length - 1;
+    }
+    let end = start + 1;
+    while (end < lines.length && (!lines[end] || /^\s/.test(lines[end]))) end += 1;
+    for (const [key, value] of Object.entries(annotations)) {
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const pattern = new RegExp(`^\\s+${escapedKey}:`);
+      let found = -1;
+      for (let index = start + 1; index < end; index += 1) {
+        if (pattern.test(lines[index])) { found = index; break; }
+      }
+      if (found >= 0) lines[found] = `  ${key}: "${value}"`;
+      else {
+        lines.splice(end, 0, `  ${key}: "${value}"`);
+        end += 1;
+      }
+    }
+    await writeFile(file, `${lines.join("\n")}\n`);
+  }
+}
+
 function parseArgs(argv) {
   const result = { _: [] };
   for (let index = 0; index < argv.length; index += 1) {
@@ -455,19 +535,33 @@ async function main() {
       server: args.server,
       agent: args.agent,
       console: args.console,
-    }, "rc", io);
+    }, io);
     const output = args.output || "rc-candidate.lock.json";
+    const lockHash = sha256(canonicalJson(selection));
     await writeFile(output, `${canonicalJson(selection)}\n`);
-    console.log(`wrote reviewed RC selection to ${output}`);
+    await updateChartAnnotations(bundleRoot, { "inari.io/candidate-lock-hash": lockHash });
+    console.log(`wrote reviewed stable-component selection for a bundle RC to ${output}`);
+    console.log(`updated chart candidate-lock-hash annotations to ${lockHash}`);
     return;
   }
-  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|resolve} [options]");
+  if (command === "channel") {
+    const channel = args.channel || args._[0];
+    if (!["rc", "stable"].includes(channel)) throw new Error("channel requires --channel rc or --channel stable");
+    await updateChartAnnotations(bundleRoot, {
+      "inari.io/release-channel": channel,
+      ...(channel === "stable" ? { "inari.io/candidate-lock-hash": "" } : {}),
+    });
+    console.log(`set bundle chart release-channel annotations to ${channel}; release-please owns all versions`);
+    return;
+  }
+  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|resolve} [options]");
   const channel = args.channel || "rc";
   const lock = channel === "rc" ? JSON.parse(await readFile(args.lock || "rc-candidate.lock.json", "utf8")) : undefined;
   const candidate = await resolveCandidate({
     channel,
     lock,
     bundleRef: args["bundle-ref"],
+    bundleTag: args["bundle-tag"],
     runContext: {
       ...(process.env.GITHUB_RUN_ID ? { runId: process.env.GITHUB_RUN_ID } : {}),
       ...(process.env.GITHUB_RUN_ATTEMPT ? { runAttempt: process.env.GITHUB_RUN_ATTEMPT } : {}),

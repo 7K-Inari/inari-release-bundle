@@ -591,12 +591,12 @@ func installServer(c *ProvisionConfig) error {
 func consoleBundleTag() (string, error) {
 	tag := strings.TrimSpace(os.Getenv("CONSOLE_BUNDLE_TAG"))
 	if tag == "" {
-		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG must explicitly select a stable or RC console bundle")
+		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG must explicitly select a stable console bundle")
 	}
 	version, digest, pinned := strings.Cut(tag, "@")
-	versionPattern := regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$`)
+	versionPattern := regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	if !versionPattern.MatchString(version) {
-		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG %q is not stable X.Y.Z or X.Y.Z-rc.N", tag)
+		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG %q is not stable X.Y.Z; component RCs are unsupported", tag)
 	}
 	if pinned && !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(digest) {
 		return "", fmt.Errorf("CONSOLE_BUNDLE_TAG %q has an invalid digest", tag)
