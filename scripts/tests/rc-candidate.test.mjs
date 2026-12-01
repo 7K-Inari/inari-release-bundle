@@ -150,6 +150,20 @@ describe("immutable candidate resolution", () => {
     assert.match(candidateMarkdown(first), /4.2.0-rc.1/);
   });
 
+  it("keeps the same candidate ID across run attempts with identical artifacts", async () => {
+    const lock = makeLock();
+    const first = await resolveCandidate(
+      { channel: "rc", lock, bundleRef: SHA.bundle, runContext: { runId: "42", runAttempt: "1" } },
+      makeIo(lock),
+    );
+    const rerun = await resolveCandidate(
+      { channel: "rc", lock, bundleRef: SHA.bundle, runContext: { runId: "42", runAttempt: "2" } },
+      makeIo(lock),
+    );
+    assert.equal(rerun.candidateId, first.candidateId);
+    assert.notEqual(canonicalJson(rerun), canonicalJson(first));
+  });
+
   it("fails when a required digest is missing", async () => {
     const lock = makeLock();
     delete lock.server.openApiDigest;

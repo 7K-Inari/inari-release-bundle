@@ -335,7 +335,11 @@ export async function resolveCandidate(input, io) {
     },
     ...evidence,
   };
-  candidate.candidateId = sha256(canonicalJson(candidate));
+  // Run coordinates are evidence metadata, not artifact identity. A retry of
+  // the same immutable selection must retain its candidate ID across attempts.
+  const identity = { ...candidate };
+  delete identity.runContext;
+  candidate.candidateId = sha256(canonicalJson(identity));
   return candidate;
 }
 
