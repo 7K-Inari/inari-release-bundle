@@ -20,6 +20,8 @@ check "shared candidate workflow exists" test -f .github/workflows/e2e-candidate
 check "release gate uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/release-e2e.yaml
 check "nightly uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/e2e-nightly.yaml
 check "weekly uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/e2e-weekly.yaml
+check "candidate workflow records Argo UID and S3 prefix" grep -q 'wf-uid' .github/workflows/e2e-candidate.yaml
+check "Argo enriches candidate evidence with submission metadata" grep -q 'runContext.argo' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "release gate has no edge mode" not_in 'options:.*edge|default: edge|mode=edge|server-image=edge|server-src-ref=main' .github/workflows/release-e2e.yaml
 check "release gate never uses pull_request_target" not_in 'pull_request_target' .github/workflows/release-e2e.yaml
 check "nightly has no floating component source or image" not_in 'ref: main|server-image=edge|console-image=edge|agent-image=edge|server-src-ref=main' .github/workflows/e2e-nightly.yaml

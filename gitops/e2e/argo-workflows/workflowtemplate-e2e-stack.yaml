@@ -456,6 +456,8 @@ spec:
           for sha in "{{workflow.parameters.charts-ref}}" "$SERVER_SRC_REF" "$AGENT_SRC_REF" "$CONSOLE_SRC_REF"; do
             echo "$sha" | grep -qE '^[a-f0-9]{40}$' || { echo "candidate source refs must be full commits" >&2; exit 1; }
           done
+          CANDIDATE_JSON=$(printf %s "$CANDIDATE_JSON" | jq -c \
+            '.runContext.argo = {workflowName: "{{workflow.name}}", workflowUid: "{{workflow.uid}}", s3Prefix: "e2e/{{workflow.uid}}/"}')
           printf %s "$CANDIDATE_JSON" | jq -e \
             --arg id "$CANDIDATE_ID" \
             --arg bundle "{{workflow.parameters.charts-ref}}" \

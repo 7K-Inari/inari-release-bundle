@@ -255,18 +255,22 @@ jobs:
             args+=(--labels "e2e.inari.io/pr=$PR,e2e.inari.io/candidate=${short_id:0:20},e2e.inari.io/head=$BUNDLE_SHA")
           fi
           name=$(argo "${args[@]}" -o name)
+          uid=$(argo get -n inari-e2e "$name" -o json | jq -r '.metadata.uid // empty')
+          test -n "$uid" || { echo "Argo did not return a workflow UID" >&2; exit 1; }
           echo "wf-name=$name" >> "$GITHUB_OUTPUT"
-          echo "submitted $name"
+          echo "wf-uid=$uid" >> "$GITHUB_OUTPUT"
+          echo "submitted $name ($uid)"
       - name: Post candidate and Argo link
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           WF: ${{ steps.submit.outputs.wf-name }}
+          WF_UID: ${{ steps.submit.outputs.wf-uid }}
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$CANDIDATE_MARKDOWN
-          - **Argo:** https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF
-          - **S3 evidence prefix:** \`e2e/<workflow-uid>/\` (the manifest records the resolved UID)"
+          - **Argo:** https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF (UID \`$WF_UID\`)
+          - **S3 evidence prefix:** \`e2e/$WF_UID/\`"
       - name: Wait for Argo without a long-lived watch stream
         id: wait
         if: steps.submit.outputs.wf-name != ''
@@ -293,12 +297,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           WF: ${{ steps.submit.outputs.wf-name }}
+          WF_UID: ${{ steps.submit.outputs.wf-uid }}
           RC: ${{ steps.wait.outputs.rc }}
         run: |
           if [ -n "$WF" ] && [ "$RC" = 0 ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### E2E candidate result
           $result — \`$CANDIDATE_ID\`
-          - Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF
+          - Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF (UID \`$WF_UID\`)
+          - S3 evidence: \`e2e/$WF_UID/\`
           - Bundle SHA: \`$BUNDLE_SHA\`"
       - name: Candidate gate result
         if: always() && steps.submit.outputs.wf-name != ''
