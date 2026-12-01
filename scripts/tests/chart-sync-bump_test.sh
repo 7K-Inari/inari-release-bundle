@@ -45,7 +45,7 @@ image:
   tag: should-not-change
 EOF
 
-cd "$sandbox"
+cd "$sandbox" || exit 1
 
 # --- case 1: bump server appVersion ----------------------------------------
 out="$(bash "$script" inari-server 3.1.0)"
@@ -91,10 +91,10 @@ bash "$script" inari-server '3.1.0; rm -rf /' 2>/dev/null
 check "injection-ish version exits 1" "1" "$?"
 
 # --- case 6: missing Chart.yaml rejected ------------------------------------
-mkdir -p "$sandbox/empty" && cd "$sandbox/empty"
+mkdir -p "$sandbox/empty" && cd "$sandbox/empty" || exit 1
 bash "$script" inari-server 3.1.0 2>/dev/null
 check "missing Chart.yaml exits 1" "1" "$?"
-cd "$sandbox"
+cd "$sandbox" || exit 1
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
