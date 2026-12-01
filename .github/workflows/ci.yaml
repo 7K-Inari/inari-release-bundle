@@ -60,6 +60,7 @@ jobs:
           scripts/tests/chart-sync-bump_test.sh
           scripts/tests/resolve-edge-version_test.sh
           scripts/tests/e2e-rc-policy_test.sh
+          scripts/tests/release-please-prerelease_test.sh
           node --test scripts/tests/rc-candidate.test.mjs
 
       - name: e2e helper unit tests
