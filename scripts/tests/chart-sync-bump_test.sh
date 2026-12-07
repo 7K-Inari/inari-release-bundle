@@ -19,7 +19,7 @@ check() { # <name> <expected> <actual>
 
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT
-mkdir -p "$sandbox/charts/inari-server" "$sandbox/charts/inari-console"
+mkdir -p "$sandbox/charts/inari-server" "$sandbox/charts/inari-console" "$sandbox/charts/inari-platform"
 
 cat > "$sandbox/charts/inari-server/Chart.yaml" <<'EOF'
 apiVersion: v2
@@ -45,6 +45,13 @@ image:
   tag: should-not-change
 EOF
 
+cat > "$sandbox/charts/inari-platform/values.yaml" <<'EOF'
+agent:
+  recommended: "0.7.0"
+  image:
+    tag: should-not-change
+EOF
+
 cd "$sandbox" || exit 1
 
 # --- case 1: bump server appVersion ----------------------------------------
@@ -63,6 +70,14 @@ check "console bump reports changed" "changed=true" "$(echo "$out" | tail -1)"
 check "console appVersion bumped (v stripped)" "appVersion: 2.5.0" "$(grep '^appVersion:' charts/inari-console/Chart.yaml)"
 check "console bundle.tag bumped" "  tag: 2.5.0" "$(sed -n '/^bundle:/,/^[a-z]/p' charts/inari-console/values.yaml | grep '^  tag:')"
 check "console image.tag untouched" "  tag: should-not-change" "$(grep -A1 '^image:' charts/inari-console/values.yaml | grep 'tag:')"
+
+# --- case 4: agent updates only the stable recommendation -------------------
+out="$(bash "$script" inari-agent v0.8.0)"
+check "agent bump reports changed" "changed=true" "$(echo "$out" | tail -1)"
+check "agent recommendation bumped (v stripped)" "  recommended: \"0.8.0\"" "$(grep '^  recommended:' charts/inari-platform/values.yaml)"
+check "agent nested image tag untouched" "    tag: should-not-change" "$(grep '^    tag:' charts/inari-platform/values.yaml)"
+out="$(bash "$script" inari-agent 0.8.0)"
+check "agent no-op reports unchanged" "changed=false" "$(echo "$out" | tail -1)"
 
 # --- component RCs and every other non-stable channel are rejected ----------
 for bad in 3.2.0-rc.1 3.2.0-rc.10 3.2.0-rc.0 3.2.0-rc.01 3.2.0-rc 3.2.0-beta.1 03.2.0 edge main-abc latest; do
