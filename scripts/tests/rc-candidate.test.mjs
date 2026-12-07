@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import * as candidateTools from "../rc-candidate.mjs";
 import {
   candidateMarkdown,
   canonicalJson,
@@ -343,6 +344,43 @@ describe("immutable candidate resolution", () => {
       resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock, { annotationLockHash: digest("9") })),
       /candidate-lock-hash.*does not match reviewed lock/,
     );
+  });
+});
+
+describe("candidate result evidence", () => {
+  it("binds the final result to candidate, run, integration, Argo, and evidence identity", async () => {
+    assert.equal(typeof candidateTools.createCandidateResult, "function");
+    const lock = makeLock();
+    const candidate = await resolveCandidate({
+      channel: "rc",
+      lock,
+      bundleRef: SHA.bundle,
+      runContext: { runId: "42", runAttempt: "2", pullRequest: 7 },
+    }, makeIo(lock));
+    const result = candidateTools.createCandidateResult(candidate, {
+      conclusion: "success",
+      integration: "success",
+      argoName: "e2e-stack-abcd",
+      argoUid: "1234",
+      s3Prefix: "e2e/1234/",
+      evidenceHashes: { "candidate.json": digest("a") },
+    });
+    assert.equal(result.schemaVersion, 1);
+    assert.equal(result.candidateId, candidate.candidateId);
+    assert.equal(result.lockHash, candidate.lockHash);
+    assert.equal(result.headSha, SHA.bundle);
+    assert.equal(result.pullRequest, 7);
+    assert.equal(result.runId, "42");
+    assert.equal(result.runAttempt, "2");
+    assert.equal(result.argo.uid, "1234");
+    assert.equal(result.evidenceHashes["candidate.json"], digest("a"));
+    assert.throws(() => candidateTools.createCandidateResult(candidate, {
+      conclusion: "success",
+      integration: "failure",
+      argoName: "e2e-stack-abcd",
+      argoUid: "1234",
+      s3Prefix: "e2e/1234/",
+    }), /successful result/);
   });
 });
 

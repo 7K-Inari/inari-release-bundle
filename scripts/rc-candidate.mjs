@@ -484,6 +484,40 @@ export function candidateMarkdown(candidate) {
   ].join("\n");
 }
 
+export function createCandidateResult(candidate, outcome) {
+  if (!["success", "failure", "cancelled"].includes(outcome.conclusion)) {
+    throw new Error("candidate result conclusion must be success, failure, or cancelled");
+  }
+  if (!["success", "failure", "cancelled", "skipped"].includes(outcome.integration)) {
+    throw new Error("candidate result integration must be success, failure, cancelled, or skipped");
+  }
+  if (outcome.conclusion === "success") {
+    if (!["success", "skipped"].includes(outcome.integration) || !outcome.argoName || !outcome.argoUid || !outcome.s3Prefix) {
+      throw new Error("successful result requires successful/skipped integration and complete Argo evidence");
+    }
+  }
+  const runId = String(outcome.runId || candidate.runContext?.runId || "");
+  const runAttempt = String(outcome.runAttempt || candidate.runContext?.runAttempt || "");
+  if (!runId || !runAttempt) throw new Error("candidate result requires run ID and attempt");
+  return {
+    schemaVersion: 1,
+    candidateId: candidate.candidateId,
+    lockHash: candidate.lockHash,
+    headSha: candidate.bundle.sourceSha,
+    pullRequest: candidate.runContext?.pullRequest ?? null,
+    runId,
+    runAttempt,
+    conclusion: outcome.conclusion,
+    integration: outcome.integration,
+    argo: {
+      name: outcome.argoName || "",
+      uid: outcome.argoUid || "",
+      s3Prefix: outcome.s3Prefix || "",
+    },
+    evidenceHashes: outcome.evidenceHashes || {},
+  };
+}
+
 export function normalizeChartYaml(text) {
   let replaced = false;
   const lines = text.split("\n").flatMap((line) => {
