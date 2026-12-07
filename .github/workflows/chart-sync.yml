@@ -1,31 +1,34 @@
 name: chart-sync
 
-# Receives appversion-bump dispatches from component repos (inari-server,
-# inari-ui) after their release pipelines publish, and bumps the moved chart's
-# appVersion (plus inari-console's values.yaml bundle.tag) so the chart
-# releases in lockstep with the component. The commit uses a fix() type so
-# release-please proposes a chart patch release carrying the new appVersion.
+# Receives appversion-bump dispatches from server/UI after their ordinary stable
+# release pipelines publish. Manual dispatch also repairs server/console and
+# advances the stable agent recommendation (agent has no publisher dispatch).
+# While the bundle RC channel is active, the pin, complete schema-v2 lock, and
+# every chart lock-hash annotation advance in one commit. Release-please owns
+# all chart versions and generates the next immutable RC revision.
 #
 # Uses RELEASE_PLEASE_TOKEN: a GITHUB_TOKEN push would not re-trigger
-# release-please.yml (GitHub anti-recursion rule).
+# release-please.yml or the generated Release PR checks.
 on:
   repository_dispatch:
     types: [appversion-bump]
   workflow_dispatch:
-    # Manual repair path: same effect as a dispatch, e.g.
+    # Manual repair path, for example:
     #   gh workflow run chart-sync.yml -f chart=inari-server -f version=3.1.0
+    #   gh workflow run chart-sync.yml -f chart=inari-agent -f version=0.5.2
     inputs:
       chart:
-        description: 'Chart name (inari-server or inari-console)'
+        description: 'Component/chart name (inari-server, inari-console, or inari-agent)'
         required: true
         type: string
       version:
-        description: 'Released component version, e.g. 3.1.0'
+        description: 'Published ordinary stable component version, e.g. 3.1.0'
         required: true
         type: string
 
 permissions:
   contents: write
+  packages: read
 
 concurrency:
   group: chart-sync
@@ -37,7 +40,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: main
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Record main base
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Resolve inputs
         id: in
@@ -45,11 +53,12 @@ jobs:
           RAW_CHART: ${{ github.event_name == 'workflow_dispatch' && inputs.chart || github.event.client_payload.chart }}
           RAW_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.client_payload.version }}
         run: |
+          set -euo pipefail
           chart="$RAW_CHART"
           version="${RAW_VERSION#v}"
           case "$chart" in
-            inari-server|inari-console) ;;
-            *) echo "::error::unknown chart '$chart' (expected inari-server or inari-console)"; exit 1 ;;
+            inari-server|inari-console|inari-agent) ;;
+            *) echo "::error::unknown chart '$chart' (expected inari-server, inari-console, or inari-agent)"; exit 1 ;;
           esac
           echo "$version" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
             || { echo "::error::bad version '$version' (expected stable X.Y.Z; components never emit RCs)"; exit 1; }
@@ -58,25 +67,78 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Bump appVersion (+ bundle.tag for inari-console)
+      - name: Bump stable component pin
         id: bump
         env:
           CHART: ${{ steps.in.outputs.chart }}
           VERSION: ${{ steps.in.outputs.version }}
-        # Edit logic lives in scripts/chart-sync-bump.sh (unit-tested in
-        # scripts/tests/chart-sync-bump_test.sh); it appends changed=... to
-        # GITHUB_OUTPUT itself.
+        # This edits server/console appVersion, console bundle.tag, or the
+        # platform's agent.recommended. Same-version dispatches remain useful:
+        # the next step can repair stale RC lock metadata.
         run: scripts/chart-sync-bump.sh "$CHART" "$VERSION"
 
-      - name: Commit and push
-        if: steps.bump.outputs.changed == 'true'
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
+        with:
+          version: v4.3.1
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+
+      - name: Refresh active RC lock
+        id: refresh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rc_active=false
+          paths=(
+            charts/inari-server/Chart.yaml
+            charts/inari-console/Chart.yaml
+            charts/inari-console/values.yaml
+            charts/inari-platform/Chart.yaml
+            charts/inari-platform/values.yaml
+            charts/inari-platform-graphs/Chart.yaml
+          )
+          if jq -e '.prerelease == true' release-please-config.json >/dev/null; then
+            rc_active=true
+            server=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' charts/inari-server/Chart.yaml)
+            console=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' charts/inari-console/Chart.yaml)
+            agent=$(sed -n '/^agent:/,/^[a-z]/p' charts/inari-platform/values.yaml \
+              | awk '/^  recommended:/ {gsub(/"/, "", $2); print $2; exit}')
+            # Resolution fails before the sole commit/push step if any stable
+            # release, source SHA, digest, contract, or agent chart is invalid.
+            scripts/rc-candidate.sh lock \
+              --bundle-root "$GITHUB_WORKSPACE" \
+              --server "$server" --console "$console" --agent "$agent" \
+              --output rc-candidate.lock.json
+            paths+=(rc-candidate.lock.json)
+          fi
+          changed=false
+          if [ -n "$(git status --porcelain -- "${paths[@]}")" ]; then changed=true; fi
+          {
+            echo "changed=$changed"
+            echo "rc-active=$rc_active"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push atomically
+        if: steps.refresh.outputs.changed == 'true'
         env:
           CHART: ${{ steps.in.outputs.chart }}
           VERSION: ${{ steps.in.outputs.version }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          RC_ACTIVE: ${{ steps.refresh.outputs.rc-active }}
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "charts/$CHART/Chart.yaml"
-          [ "$CHART" = "inari-console" ] && git add charts/inari-console/values.yaml
-          git commit -m "fix($CHART): bump appVersion to v$VERSION"
-          git push origin main
+          git add charts/inari-server/Chart.yaml charts/inari-console/Chart.yaml charts/inari-platform/Chart.yaml charts/inari-platform-graphs/Chart.yaml
+          git add charts/inari-console/values.yaml charts/inari-platform/values.yaml
+          if [ "$RC_ACTIVE" = true ]; then git add rc-candidate.lock.json; fi
+          git diff --cached --quiet && { echo "no staged refresh"; exit 0; }
+          git commit -m "fix($CHART): refresh stable release v$VERSION"
+
+          # Concurrency serializes this workflow, but other main commits can
+          # still land. Discard this runner-only commit rather than rebasing a
+          # potentially newer channel state or overwriting a newer lock.
+          git fetch origin main
+          remote=$(git rev-parse origin/main)
+          [ "$remote" = "$BASE_SHA" ] || { echo "::error::main moved during chart sync; rerun against the newest main (nothing pushed)"; exit 1; }
+          git push origin HEAD:main

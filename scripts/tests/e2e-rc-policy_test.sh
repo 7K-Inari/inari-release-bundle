@@ -50,6 +50,11 @@ check "RC candidates declare stable component channel" grep -q 'componentChannel
 check "Argo independently requires stable components" grep -q 'componentChannel == "stable"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "chart sync accepts stable component versions only" grep -q 'components never emit RCs' scripts/chart-sync-bump.sh
 check "chart-sync dispatch inputs arrive through the environment" grep -q 'RAW_VERSION:' .github/workflows/chart-sync.yml
+check "chart-sync accepts exact stable agent repair" grep -q 'inari-server|inari-console|inari-agent)' .github/workflows/chart-sync.yml
+check "active RC sync regenerates the complete stable lock" grep -q 'scripts/rc-candidate.sh lock' .github/workflows/chart-sync.yml
+check "chart-sync commits every chart annotation with pins and lock" grep -q 'git add charts/inari-server/Chart.yaml charts/inari-console/Chart.yaml charts/inari-platform/Chart.yaml charts/inari-platform-graphs/Chart.yaml' .github/workflows/chart-sync.yml
+check "chart-sync aborts instead of overwriting a moved main" grep -q 'main moved during chart sync' .github/workflows/chart-sync.yml
+check "chart-sync resolves before its sole commit/push step" bash -c 'refresh=$(grep -n "Refresh active RC lock" .github/workflows/chart-sync.yml | cut -d: -f1); commit=$(grep -n "Commit and push atomically" .github/workflows/chart-sync.yml | cut -d: -f1); pushes=$(grep -c "git push origin HEAD:main" .github/workflows/chart-sync.yml); [ -n "$refresh" ] && [ -n "$commit" ] && [ "$refresh" -lt "$commit" ] && [ "$pushes" -eq 1 ]'
 check "scheduled reruns recover the first candidate artifact" grep -q 'rc-candidate-${GITHUB_RUN_ID}-1' .github/workflows/e2e-candidate.yaml
 check "scheduled reruns pin the recorded bundle tag" grep -q -- '--bundle-tag "$previous_tag"' .github/workflows/e2e-candidate.yaml
 check "invalid release channels reach fail-closed resolver after supersession" grep -q 'channel=invalid' .github/workflows/release-e2e.yaml
