@@ -20,6 +20,7 @@ const SHA = {
   bundle: "f".repeat(40),
   scheduled: "e".repeat(40),
   older: "d".repeat(40),
+  contract: "7".repeat(40),
 };
 const digest = (char) => `sha256:${char.repeat(64)}`;
 
@@ -27,7 +28,7 @@ const digest = (char) => `sha256:${char.repeat(64)}`;
 // use the RC channel.
 function makeLock() {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     server: {
       version: "4.2.0",
       sourceTag: "v4.2.0",
@@ -49,6 +50,10 @@ function makeLock() {
       sourceTag: "v2.8.0",
       sourceSha: SHA.console,
       bundleDigest: digest("6"),
+      serverContractVersion: "4.1.0",
+      serverContractSourceTag: "v4.1.0",
+      serverContractSourceSha: SHA.contract,
+      serverContractOpenApiDigest: digest("8"),
     },
   };
 }
@@ -91,23 +96,38 @@ function makeIo(lock = makeLock(), overrides = {}) {
     [`ghcr.io/7k-inari/inari-agent:v${lock.agent.version}`, lock.agent.imageDigest],
     [`ghcr.io/7k-inari/charts/inari-agent:${lock.agent.chartVersion}`, lock.agent.chartDigest],
     [`ghcr.io/7k-inari/inari-ui-bundle:${lock.console.version}`, lock.console.bundleDigest],
+    [`ghcr.io/7k-inari/inari-server-openapi:${lock.console.serverContractVersion}`, lock.console.serverContractOpenApiDigest],
   ]);
   const tags = new Map([
     [lock.server.sourceTag, SHA.server],
     [lock.agent.sourceTag, SHA.agent],
     [lock.console.sourceTag, SHA.console],
+    [lock.console.serverContractSourceTag, SHA.contract],
   ]);
   for (const name of ["inari-server", "inari-console", "inari-platform", "inari-platform-graphs"]) {
     const chartText = files[`charts/${name}/Chart.yaml`];
     const version = chartText.match(/^version:\s*([^\s#]+)/m)[1];
     refs.set(`ghcr.io/7k-inari/charts/${name}:${version}`, digest("7"));
   }
+  const sourceSha = (tag) => {
+    if (overrides.sourceSha) return overrides.sourceSha;
+    const sha = tags.get(tag);
+    if (!sha) throw new Error(`missing fake source tag ${tag}`);
+    return sha;
+  };
   return {
     async resolveSourceTag(_repository, tag) {
-      if (overrides.sourceSha) return overrides.sourceSha;
-      const sha = tags.get(tag);
-      if (!sha) throw new Error(`missing fake source tag ${tag}`);
-      return sha;
+      return sourceSha(tag);
+    },
+    async resolveStableRelease(_repository, tag) {
+      if (overrides.releaseByTag?.[tag]?.missing) throw new Error(`missing fake release ${tag}`);
+      return {
+        draft: false,
+        prerelease: false,
+        sourceSha: sourceSha(tag),
+        releaseUrl: `https://example.test/releases/${tag}`,
+        ...overrides.releaseByTag?.[tag],
+      };
     },
     async resolveDigest(ref) {
       if (overrides.digestByRef?.[ref]) return overrides.digestByRef[ref];
@@ -126,6 +146,15 @@ function makeIo(lock = makeLock(), overrides = {}) {
     },
     async packageChart(_ref, path) {
       return `package:${path}`;
+    },
+    async packageNormalizedChart(_ref, path) {
+      return overrides.contentDigestByPath?.[path] || `content:${path}`;
+    },
+    async readAgentChart(_ref) {
+      return overrides.agentChart || {
+        version: lock.agent.chartVersion,
+        appVersion: `v${lock.agent.version}`,
+      };
     },
     async listBundleTags() {
       return overrides.bundleTags || [];
@@ -159,11 +188,19 @@ describe("immutable candidate resolution", () => {
     assert.equal(canonicalJson(first), canonicalJson(second));
     assert.equal(first.channel, "rc");
     assert.equal(first.componentChannel, "stable");
+    assert.equal(first.resolverVersion, 3);
+    assert.equal(first.server.releaseUrl, `https://example.test/releases/${lock.server.sourceTag}`);
     assert.equal(first.server.imageRef, `ghcr.io/7k-inari/inari-server:${lock.server.version}@${lock.server.imageDigest}`);
     assert.equal(first.agent.imageRef, `ghcr.io/7k-inari/inari-agent:v${lock.agent.version}@${lock.agent.imageDigest}`);
     assert.equal(first.console.serverContract, "4.1.0");
+    assert.equal(first.console.serverContractSourceSha, SHA.contract);
+    assert.equal(
+      first.console.serverContractOpenApiRef,
+      `ghcr.io/7k-inari/inari-server-openapi:4.1.0@${lock.console.serverContractOpenApiDigest}`,
+    );
     assert.equal(first.bundle.sourceSha, SHA.bundle);
     assert.equal(first.bundle.charts["inari-server"].packageDigest, "package:charts/inari-server");
+    assert.equal(first.bundle.charts["inari-server"].contentDigest, "content:charts/inari-server");
     assert.match(first.candidateId, /^sha256:[a-f0-9]{64}$/);
     assert.match(candidateMarkdown(first), /Candidate ID/);
     assert.match(candidateMarkdown(first), /Component channel.*STABLE/);
@@ -205,6 +242,25 @@ describe("immutable candidate resolution", () => {
     );
   });
 
+  it("requires a published non-draft, non-prerelease GitHub Release for every stable input", async () => {
+    for (const release of [{ draft: true }, { prerelease: true }, { missing: true }]) {
+      const lock = makeLock();
+      await assert.rejects(
+        resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock, {
+          releaseByTag: { [lock.server.sourceTag]: release },
+        })),
+        /server stable release/i,
+      );
+    }
+    const lock = makeLock();
+    await assert.rejects(
+      resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock, {
+        releaseByTag: { [lock.console.serverContractSourceTag]: { prerelease: true } },
+      })),
+      /console server contract stable release/i,
+    );
+  });
+
   it("fails when a registry tag digest differs from the lock", async () => {
     const lock = makeLock();
     const ref = `ghcr.io/7k-inari/inari-server:${lock.server.version}`;
@@ -214,17 +270,16 @@ describe("immutable candidate resolution", () => {
     );
   });
 
-  it("records a different stable UI/server contract but rejects non-stable contracts", async () => {
+  it("locks a UI/server contract that differs from the selected runtime server", async () => {
     const lock = makeLock();
-    const compatible = await resolveCandidate(
-      { channel: "rc", lock, bundleRef: SHA.bundle },
-      makeIo(lock, { uiContract: "4.0.0" }),
-    );
-    assert.equal(compatible.console.serverContract, "4.0.0");
-    for (const uiContract of ["4.2.0-rc.1", "edge", "main-abc", "latest", ""]) {
+    const compatible = await resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock));
+    assert.equal(compatible.server.version, "4.2.0");
+    assert.equal(compatible.console.serverContract, "4.1.0");
+    assert.match(candidateMarkdown(compatible), /contract OpenAPI/);
+    for (const uiContract of ["4.2.0-rc.1", "edge", "main-abc", "latest", "", "4.0.0"]) {
       await assert.rejects(
         resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock, { uiContract })),
-        /console server contract must be a strict stable version/,
+        /console server contract/,
       );
     }
   });
@@ -241,6 +296,19 @@ describe("immutable candidate resolution", () => {
       resolveCandidate({ channel: "rc", lock: recommendationLock, bundleRef: SHA.bundle }, makeIo(recommendationLock, { files })),
       /rc agent recommendation/,
     );
+  });
+
+  it("verifies metadata from the digest-pulled agent chart package", async () => {
+    const lock = makeLock();
+    for (const agentChart of [
+      { version: "0.7.1", appVersion: "v0.7.0" },
+      { version: "0.7.0", appVersion: "0.7.0" },
+    ]) {
+      await assert.rejects(
+        resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock, { agentChart })),
+        /agent chart (version|appVersion)/,
+      );
+    }
   });
 
   it("fails on chart appVersion or console bundle.tag mismatch", async () => {

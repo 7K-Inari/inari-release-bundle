@@ -2,7 +2,7 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -67,14 +67,21 @@ function validateComponent(component, name, channel) {
 }
 
 function validateLock(lock) {
-  if (lock?.schemaVersion !== 1) throw new Error("candidate lock schemaVersion must be 1");
-  // RCs exist only for bundle charts. Components are always explicit stable
-  // releases, regardless of whether the bundle itself is RC or stable.
+  if (lock?.schemaVersion !== 2) throw new Error("candidate lock schemaVersion must be 2");
+  // RCs exist only for bundle charts. Components and the console's server
+  // contract are always explicit stable releases.
   for (const name of ["server", "agent", "console"]) validateComponent(lock[name], name, "stable");
+  validateVersion(required(lock.console, "serverContractVersion", "console"), "stable");
+  const contractTag = required(lock.console, "serverContractSourceTag", "console");
+  if (contractTag !== `v${lock.console.serverContractVersion}`) {
+    throw new Error(`console.serverContractSourceTag must be v${lock.console.serverContractVersion}`);
+  }
+  const contractSha = required(lock.console, "serverContractSourceSha", "console");
+  if (!SHA.test(contractSha)) throw new Error("console.serverContractSourceSha must be a full lowercase commit");
   for (const [name, fields] of Object.entries({
     server: ["imageDigest", "kubeproxyDigest", "openApiDigest"],
     agent: ["imageDigest", "chartDigest"],
-    console: ["bundleDigest"],
+    console: ["bundleDigest", "serverContractOpenApiDigest"],
   })) {
     for (const field of fields) {
       const value = required(lock[name], field, name);
@@ -175,22 +182,65 @@ function artifactReferences(selection) {
     "agent.imageDigest": `ghcr.io/7k-inari/inari-agent:v${selection.agent.version}`,
     "agent.chartDigest": `ghcr.io/7k-inari/charts/inari-agent:${selection.agent.chartVersion}`,
     "console.bundleDigest": `ghcr.io/7k-inari/inari-ui-bundle:${selection.console.version}`,
+    "console.serverContractOpenApiDigest": `ghcr.io/7k-inari/inari-server-openapi:${selection.console.serverContractVersion}`,
   };
 }
 
-async function verifySelection(selection, io) {
-  for (const name of ["server", "agent", "console"]) {
-    const component = selection[name];
-    let actual;
-    try {
-      actual = await io.resolveSourceTag(REPOSITORIES[name], component.sourceTag);
-    } catch (error) {
-      throw new Error(`${name} source tag ${component.sourceTag} cannot be resolved: ${error.message}`);
-    }
-    if (actual !== component.sourceSha) {
-      throw new Error(`${name} source tag ${component.sourceTag} resolves to ${actual}, not locked SHA ${component.sourceSha}`);
-    }
+async function stableRelease(name, repository, tag, io) {
+  let release;
+  try {
+    release = await io.resolveStableRelease(repository, tag);
+  } catch (error) {
+    throw new Error(`${name} stable release ${tag} cannot be resolved: ${error.message}`);
   }
+  if (release.draft !== false || release.prerelease !== false) {
+    throw new Error(`${name} stable release ${tag} must be published, non-draft, and non-prerelease`);
+  }
+  if (!SHA.test(release.sourceSha)) throw new Error(`${name} stable release ${tag} has no full source commit`);
+  if (typeof release.releaseUrl !== "string" || !release.releaseUrl) {
+    throw new Error(`${name} stable release ${tag} has no release URL`);
+  }
+  return release;
+}
+
+async function verifyStableRelease(name, repository, component, io) {
+  const release = await stableRelease(name, repository, component.sourceTag, io);
+  if (release.sourceSha !== component.sourceSha) {
+    throw new Error(`${name} source tag ${component.sourceTag} resolves to ${release.sourceSha}, not locked SHA ${component.sourceSha}`);
+  }
+  return release;
+}
+
+async function verifyAgentChart(selection, io) {
+  const ref = `ghcr.io/7k-inari/charts/inari-agent@${selection.agent.chartDigest}`;
+  let chart;
+  try {
+    chart = await io.readAgentChart(ref);
+  } catch (error) {
+    throw new Error(`digest-pinned agent chart ${ref} cannot be read: ${error.message}`);
+  }
+  if (chart.version !== selection.agent.version) {
+    throw new Error(`agent chart version ${chart.version} does not match ${selection.agent.version}`);
+  }
+  if (chart.appVersion !== `v${selection.agent.version}`) {
+    throw new Error(`agent chart appVersion ${chart.appVersion} does not match v${selection.agent.version}`);
+  }
+}
+
+async function verifySelection(selection, io) {
+  const releases = {};
+  for (const name of ["server", "agent", "console"]) {
+    releases[name] = await verifyStableRelease(name, REPOSITORIES[name], selection[name], io);
+  }
+  releases.consoleContract = await verifyStableRelease(
+    "console server contract",
+    REPOSITORIES.server,
+    {
+      sourceTag: selection.console.serverContractSourceTag,
+      sourceSha: selection.console.serverContractSourceSha,
+    },
+    io,
+  );
   for (const [field, ref] of Object.entries(artifactReferences(selection))) {
     const [componentName, key] = field.split(".");
     let actual;
@@ -204,30 +254,42 @@ async function verifySelection(selection, io) {
       throw new Error(`${ref} has digest ${actual}, not locked digest ${expected}`);
     }
   }
+  await verifyAgentChart(selection, io);
+  return releases;
 }
 
 export async function selectionFromVersions(versions, io) {
   for (const name of ["server", "agent", "console"]) validateVersion(versions[name], "stable");
-  const selection = { schemaVersion: 1 };
+  const selection = { schemaVersion: 2 };
   for (const name of ["server", "agent", "console"]) {
     const version = versions[name];
-    selection[name] = {
-      version,
-      sourceTag: `v${version}`,
-      sourceSha: await io.resolveSourceTag(REPOSITORIES[name], `v${version}`),
-    };
+    const sourceTag = `v${version}`;
+    const release = await stableRelease(name, REPOSITORIES[name], sourceTag, io);
+    selection[name] = { version, sourceTag, sourceSha: release.sourceSha };
   }
-  Object.assign(selection.server, {
-    imageDigest: await io.resolveDigest(`ghcr.io/7k-inari/inari-server:${versions.server}`),
-    kubeproxyDigest: await io.resolveDigest(`ghcr.io/7k-inari/inari-kubeproxy:${versions.server}`),
-    openApiDigest: await io.resolveDigest(`ghcr.io/7k-inari/inari-server-openapi:${versions.server}`),
+  const uiPackage = await io.readUiPackage(selection.console.sourceSha);
+  try {
+    validateVersion(uiPackage.inariServerSpecVersion, "stable");
+  } catch (error) {
+    throw new Error(`console server contract must be a strict stable version: ${error.message}`);
+  }
+  const contractRelease = await stableRelease(
+    "console server contract",
+    REPOSITORIES.server,
+    `v${uiPackage.inariServerSpecVersion}`,
+    io,
+  );
+  Object.assign(selection.console, {
+    serverContractVersion: uiPackage.inariServerSpecVersion,
+    serverContractSourceTag: `v${uiPackage.inariServerSpecVersion}`,
+    serverContractSourceSha: contractRelease.sourceSha,
   });
-  Object.assign(selection.agent, {
-    imageDigest: await io.resolveDigest(`ghcr.io/7k-inari/inari-agent:v${versions.agent}`),
-    chartVersion: versions.agent,
-    chartDigest: await io.resolveDigest(`ghcr.io/7k-inari/charts/inari-agent:${versions.agent}`),
-  });
-  selection.console.bundleDigest = await io.resolveDigest(`ghcr.io/7k-inari/inari-ui-bundle:${versions.console}`);
+  selection.agent.chartVersion = versions.agent;
+  for (const [field, ref] of Object.entries(artifactReferences(selection))) {
+    const [componentName, key] = field.split(".");
+    selection[componentName][key] = await io.resolveDigest(ref);
+  }
+  await verifyAgentChart(selection, io);
   return validateLock(selection);
 }
 
@@ -274,22 +336,29 @@ async function selectScheduledBundle(selection, io) {
   throw new Error("selected bundle RC not published: no inari-server-vX.Y.Z-rc.N tag matches the reviewed component lock");
 }
 
-function componentEvidence(selection) {
+function componentEvidence(selection, releases) {
+  const refs = artifactReferences(selection);
   return {
     server: {
       ...selection.server,
-      imageRef: `${artifactReferences(selection)["server.imageDigest"]}@${selection.server.imageDigest}`,
-      kubeproxyRef: `${artifactReferences(selection)["server.kubeproxyDigest"]}@${selection.server.kubeproxyDigest}`,
-      openApiRef: `${artifactReferences(selection)["server.openApiDigest"]}@${selection.server.openApiDigest}`,
+      releaseUrl: releases.server.releaseUrl,
+      imageRef: `${refs["server.imageDigest"]}@${selection.server.imageDigest}`,
+      kubeproxyRef: `${refs["server.kubeproxyDigest"]}@${selection.server.kubeproxyDigest}`,
+      openApiRef: `${refs["server.openApiDigest"]}@${selection.server.openApiDigest}`,
     },
     agent: {
       ...selection.agent,
-      imageRef: `${artifactReferences(selection)["agent.imageDigest"]}@${selection.agent.imageDigest}`,
-      chartRef: `${artifactReferences(selection)["agent.chartDigest"]}@${selection.agent.chartDigest}`,
+      releaseUrl: releases.agent.releaseUrl,
+      imageRef: `${refs["agent.imageDigest"]}@${selection.agent.imageDigest}`,
+      chartRef: `${refs["agent.chartDigest"]}@${selection.agent.chartDigest}`,
     },
     console: {
       ...selection.console,
-      bundleRef: `${artifactReferences(selection)["console.bundleDigest"]}@${selection.console.bundleDigest}`,
+      releaseUrl: releases.console.releaseUrl,
+      bundleRef: `${refs["console.bundleDigest"]}@${selection.console.bundleDigest}`,
+      serverContract: selection.console.serverContractVersion,
+      serverContractReleaseUrl: releases.consoleContract.releaseUrl,
+      serverContractOpenApiRef: `${refs["console.serverContractOpenApiDigest"]}@${selection.console.serverContractOpenApiDigest}`,
     },
   };
 }
@@ -346,12 +415,12 @@ export async function resolveCandidate(input, io) {
     }
   }
   checkBundleSelection(bundle, selection, channel);
-  await verifySelection(selection, io);
+  const releases = await verifySelection(selection, io);
   const uiPackage = await io.readUiPackage(selection.console.sourceSha);
-  try {
-    validateVersion(uiPackage.inariServerSpecVersion, "stable");
-  } catch (error) {
-    throw new Error(`console server contract must be a strict stable version: ${error.message}`);
+  if (uiPackage.inariServerSpecVersion !== selection.console.serverContractVersion) {
+    throw new Error(
+      `console server contract ${uiPackage.inariServerSpecVersion} does not match locked ${selection.console.serverContractVersion}`,
+    );
   }
 
   for (const path of CHART_PATHS) {
@@ -363,13 +432,13 @@ export async function resolveCandidate(input, io) {
     } else {
       bundle.charts[name].packageDigest = await io.packageChart(bundleRef, path);
     }
+    bundle.charts[name].contentDigest = await io.packageNormalizedChart(bundleRef, path);
   }
 
-  const evidence = componentEvidence(selection);
-  evidence.console.serverContract = uiPackage.inariServerSpecVersion;
+  const evidence = componentEvidence(selection, releases);
   const candidate = {
     schemaVersion: 1,
-    resolverVersion: 2,
+    resolverVersion: 3,
     channel,
     componentChannel: "stable",
     lockHash,
@@ -397,6 +466,7 @@ export function candidateMarkdown(candidate) {
     ["agent", candidate.agent.version, candidate.agent.sourceSha, candidate.agent.imageDigest],
     ["agent chart", candidate.agent.chartVersion, candidate.agent.sourceSha, candidate.agent.chartDigest],
     ["console", candidate.console.version, candidate.console.sourceSha, candidate.console.bundleDigest],
+    ["contract OpenAPI", candidate.console.serverContractVersion, candidate.console.serverContractSourceSha, candidate.console.serverContractOpenApiDigest],
   ];
   return [
     `### ${candidate.channel.toUpperCase()} E2E candidate`,
@@ -414,19 +484,82 @@ export function candidateMarkdown(candidate) {
   ].join("\n");
 }
 
+export function normalizeChartYaml(text) {
+  let replaced = false;
+  const lines = text.split("\n").flatMap((line) => {
+    if (/^version:/.test(line)) {
+      replaced = true;
+      return ["version: 0.0.0"];
+    }
+    // Channel and promotion provenance intentionally differ between an RC and
+    // its stable promotion. All functional metadata, including appVersion,
+    // dependencies, values, and templates, remains part of the package hash.
+    if (/^\s+inari\.io\/(release-channel|promotion[^:]*|promoted-from[^:]*):/.test(line)) return [];
+    return [line];
+  });
+  if (!replaced) throw new Error("Chart.yaml: missing version");
+  return lines.join("\n");
+}
+
 function makeIo(bundleRoot) {
   const run = async (command, args) => {
     const { stdout } = await execFile(command, args, { maxBuffer: 16 * 1024 * 1024 });
     return stdout.trim();
   };
+  const resolveSourceTag = async (repository, tag) => {
+    const output = await run("git", ["ls-remote", "--exit-code", repository, `refs/tags/${tag}`, `refs/tags/${tag}^{}`]);
+    const lines = output.split("\n").filter(Boolean).map((line) => line.split(/\s+/));
+    const dereferenced = lines.find((line) => line[1] === `refs/tags/${tag}^{}`);
+    const selected = dereferenced || lines.find((line) => line[1] === `refs/tags/${tag}`);
+    if (!selected || !SHA.test(selected[0])) throw new Error(`tag ${tag} did not resolve to a commit`);
+    return selected[0];
+  };
+  const packageChart = async (ref, path, normalize) => {
+    const directory = await mkdtemp(join(tmpdir(), "inari-rc-chart-"));
+    try {
+      // Archive the selected commit instead of hashing a mutable working tree.
+      // This also lets a scheduled run normalize an older published RC tag.
+      const archive = join(directory, "source.tar");
+      await run("git", ["-C", bundleRoot, "archive", "--format=tar", `--output=${archive}`, ref, path]);
+      await run("tar", ["-xf", archive, "-C", directory]);
+      const chartDirectory = join(directory, path);
+      if (normalize) {
+        const chartYaml = join(chartDirectory, "Chart.yaml");
+        await writeFile(chartYaml, normalizeChartYaml(await readFile(chartYaml, "utf8")));
+        await rm(join(chartDirectory, "CHANGELOG.md"), { force: true });
+      }
+      // Match the real publisher before hashing either package. Dependencies
+      // are functional content and therefore remain in the normalized digest.
+      await run("helm", ["dependency", "build", chartDirectory]);
+      const packages = join(directory, "packages");
+      await mkdir(packages);
+      await run("helm", ["package", chartDirectory, "--destination", packages]);
+      const files = await readdir(packages);
+      if (files.length !== 1 || !files[0].endsWith(".tgz")) throw new Error(`unexpected Helm package output for ${path}`);
+      const hash = createHash("sha256");
+      await new Promise((resolveHash, reject) => {
+        const stream = createReadStream(join(packages, files[0]));
+        stream.on("data", (chunk) => hash.update(chunk));
+        stream.on("error", reject);
+        stream.on("end", resolveHash);
+      });
+      return `sha256:${hash.digest("hex")}`;
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
   return {
-    async resolveSourceTag(repository, tag) {
-      const output = await run("git", ["ls-remote", "--exit-code", repository, `refs/tags/${tag}`, `refs/tags/${tag}^{}`]);
-      const lines = output.split("\n").filter(Boolean).map((line) => line.split(/\s+/));
-      const dereferenced = lines.find((line) => line[1] === `refs/tags/${tag}^{}`);
-      const selected = dereferenced || lines.find((line) => line[1] === `refs/tags/${tag}`);
-      if (!selected || !SHA.test(selected[0])) throw new Error(`tag ${tag} did not resolve to a commit`);
-      return selected[0];
+    resolveSourceTag,
+    async resolveStableRelease(repository, tag) {
+      const url = new URL(repository);
+      const [owner, repo] = url.pathname.replace(/^\//, "").replace(/\.git$/, "").split("/");
+      const release = JSON.parse(await run("gh", ["api", `repos/${owner}/${repo}/releases/tags/${tag}`]));
+      return {
+        draft: release.draft,
+        prerelease: release.prerelease,
+        sourceSha: await resolveSourceTag(repository, tag),
+        releaseUrl: release.html_url,
+      };
     },
     async resolveDigest(ref) {
       const digest = await run("oras", ["resolve", ref]);
@@ -446,28 +579,26 @@ function makeIo(bundleRoot) {
         await rm(directory, { recursive: true, force: true });
       }
     },
-    async packageChart(ref, path) {
-      const head = await run("git", ["-C", bundleRoot, "rev-parse", "HEAD"]);
-      if (head !== ref) throw new Error(`bundle checkout HEAD ${head} does not match candidate ${ref}`);
-      const directory = await mkdtemp(join(tmpdir(), "inari-rc-chart-"));
+    async readAgentChart(ref) {
+      const directory = await mkdtemp(join(tmpdir(), "inari-rc-agent-chart-"));
       try {
-        // A fresh GitHub checkout has no charts/ dependencies. Match the real
-        // publisher before hashing the package (notably inari-server).
-        await run("helm", ["dependency", "build", join(bundleRoot, path)]);
-        await run("helm", ["package", join(bundleRoot, path), "--destination", directory]);
-        const files = await readdir(directory);
-        if (files.length !== 1 || !files[0].endsWith(".tgz")) throw new Error(`unexpected Helm package output for ${path}`);
-        const hash = createHash("sha256");
-        await new Promise((resolveHash, reject) => {
-          const stream = createReadStream(join(directory, files[0]));
-          stream.on("data", (chunk) => hash.update(chunk));
-          stream.on("error", reject);
-          stream.on("end", resolveHash);
-        });
-        return `sha256:${hash.digest("hex")}`;
+        await run("oras", ["pull", ref, "--output", directory]);
+        const files = (await readdir(directory)).filter((file) => file.endsWith(".tgz"));
+        if (files.length !== 1) throw new Error(`expected one chart package in ${ref}`);
+        const text = await run("helm", ["show", "chart", join(directory, files[0])]);
+        return {
+          version: scalar(text, "version", ref),
+          appVersion: scalar(text, "appVersion", ref),
+        };
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
+    },
+    async packageChart(ref, path) {
+      return packageChart(ref, path, false);
+    },
+    async packageNormalizedChart(ref, path) {
+      return packageChart(ref, path, true);
     },
     async listBundleTags() {
       const output = await run("git", ["-C", bundleRoot, "tag", "--list", "inari-server-v*-rc.*"]);
