@@ -499,6 +499,19 @@ rules:
     resources: ["secrets"]
     resourceNames: ["inari-agent-oidc-client"]
     verbs: ["get"]
+  # HA(d2)/(d3): scale/evict agent pods and enable leader election on the
+  # existing immutable Deployment. No Helm or chart re-resolution is needed.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["inari-agent"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["inari-agent.inari.dev"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
