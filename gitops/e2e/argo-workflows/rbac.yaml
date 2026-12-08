@@ -508,6 +508,11 @@ rules:
     resources: ["deployments"]
     resourceNames: ["inari-agent"]
     verbs: ["get", "list", "watch", "patch"]
+  # kubectl scale uses the scale subresource, not deployments.patch alone.
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    resourceNames: ["inari-agent"]
+    verbs: ["get", "patch"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     resourceNames: ["inari-agent.inari.dev"]

@@ -63,6 +63,7 @@ check "HA leader election avoids chart re-resolution" not_in 'e.AgentChartDir' s
 check "HA leader election is enabled directly" grep -Fq '"--leader-elect"' scripts/e2e/stack/suite/disruption.go
 check "runner can disrupt agent pods" runner_agent_rbac 'resources: ["pods"]'
 check "runner can patch agent deployment" runner_agent_rbac 'resources: ["deployments"]'
+check "runner can scale agent deployment" runner_agent_rbac 'resources: ["deployments/scale"]'
 check "runner can read agent leases" runner_agent_rbac 'resources: ["leases"]'
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
