@@ -190,6 +190,18 @@ func normalizeHandoff(h Handoff) Handoff {
 	return h
 }
 
+// haEnabled accepts both the documented local form (E2E_HA=1) and Argo's
+// stringified workflow boolean (E2E_HA=true). Treating the latter as false
+// silently skipped every HA-only assertion on release candidates.
+func haEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("E2E_HA"))) {
+	case "1", "true":
+		return true
+	default:
+		return false
+	}
+}
+
 // newEnv builds the Env (clients + HA selection) around a handoff.
 func newEnv(h Handoff) *Env {
 	h = normalizeHandoff(h)

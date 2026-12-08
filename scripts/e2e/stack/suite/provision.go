@@ -141,7 +141,7 @@ func LoadProvisionConfig(t TB) *ProvisionConfig {
 		Toolbox:          envOr("TOOLBOX_POD", "golden-path-tools"),
 		ClusterName:      envOr("CLUSTER_NAME", "inari-e2e"),
 		KeepCluster:      os.Getenv("KEEP_CLUSTER") == "true",
-		HA:               os.Getenv("E2E_HA") == "1",
+		HA:               haEnabled(),
 		ServerImage:      envOr("SERVER_IMAGE", "inari/server:e2e"),
 		AgentImage:       envOr("AGENT_IMAGE", "inari/agent:e2e"),
 		VaultDevToken:    envOr("VAULT_DEV_TOKEN", "e2e-root-token"),
