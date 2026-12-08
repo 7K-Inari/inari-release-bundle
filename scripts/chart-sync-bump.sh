@@ -25,7 +25,7 @@ case "$chart" in
   inari-server|inari-console|inari-agent) ;;
   *) echo "chart-sync-bump: unknown chart '$chart' (expected inari-server, inari-console, or inari-agent)" >&2; exit 1 ;;
 esac
-echo "$version" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<< "$version" \
   || { echo "chart-sync-bump: bad version '$version' (expected stable X.Y.Z; components never emit RCs)" >&2; exit 1; }
 
 if [ "$chart" = "inari-agent" ]; then
