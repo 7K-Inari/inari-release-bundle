@@ -439,6 +439,10 @@ spec:
             value: "{{workflow.parameters.upgrade-from-server-image}}"
           - name: UPGRADE_FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
+          - name: UPGRADE_FROM_SERVER_REF
+            value: "{{workflow.parameters.upgrade-from-server-ref}}"
+          - name: UPGRADE_FROM_CONSOLE_REF
+            value: "{{workflow.parameters.upgrade-from-console-ref}}"
         source: |
           set -eu
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
@@ -487,7 +491,7 @@ spec:
             [ "$CHANNEL" = rc ] || { echo "$MODE mode requires an RC candidate" >&2; exit 1; }
           fi
           if [ "$MODE" = upgrade ]; then
-            [ -n "{{workflow.parameters.upgrade-from-server-ref}}" ] && [ -n "{{workflow.parameters.upgrade-from-console-ref}}" ] || { echo "upgrade requires explicit previous chart refs" >&2; exit 1; }
+            [ -n "$UPGRADE_FROM_SERVER_REF" ] && [ -n "$UPGRADE_FROM_CONSOLE_REF" ] || { echo "upgrade requires explicit previous chart refs" >&2; exit 1; }
             echo "$UPGRADE_FROM_SERVER" | grep -qE "$stable" || { echo "upgrade server baseline must be stable" >&2; exit 1; }
             echo "$UPGRADE_FROM_CONSOLE" | grep -qE "$stable" || { echo "upgrade console baseline must be stable" >&2; exit 1; }
           fi
@@ -560,7 +564,15 @@ spec:
           PREV_SERVER_IMAGE="$FROM_SERVER"
           PREV_CONSOLE_IMAGE="$FROM_CONSOLE"
           stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          valid_previous_ref() {
+            echo "$1" | grep -qE '^[a-f0-9]{40}$' && return 0
+            echo "$1" | grep -qE "^$2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
+          }
           [ -n "$PREV_SERVER_REF" ] && [ -n "$PREV_CONSOLE_REF" ] || { echo "previous chart refs are required" >&2; exit 1; }
+          valid_previous_ref "$PREV_SERVER_REF" inari-server \
+            || { echo "previous server chart ref must be an inari-server stable tag or full commit" >&2; exit 1; }
+          valid_previous_ref "$PREV_CONSOLE_REF" inari-console \
+            || { echo "previous console chart ref must be an inari-console stable tag or full commit" >&2; exit 1; }
           echo "$PREV_SERVER_IMAGE" | grep -qE "$stable" || { echo "previous server image must be exact stable X.Y.Z" >&2; exit 1; }
           echo "$PREV_CONSOLE_IMAGE" | grep -qE "$stable" || { echo "previous console image must be exact stable X.Y.Z" >&2; exit 1; }
           echo "previous server:  chart ref $PREV_SERVER_REF, image $PREV_SERVER_IMAGE"

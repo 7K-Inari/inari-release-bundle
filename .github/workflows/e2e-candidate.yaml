@@ -415,7 +415,7 @@ jobs:
         run: exit "${RC:-1}"
 
   result:
-    needs: [channel-state, resolve, server-integration, submit]
+    needs: [channel-state, resolve, server-integration, submit, kubectl-tunnel]
     if: always() && needs.channel-state.outputs.active == 'true' && needs.resolve.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -429,6 +429,8 @@ jobs:
           SUBMIT_RESULT: ${{ needs.submit.result }}
           INTEGRATION_RESULT: ${{ needs.server-integration.result }}
           RUN_INTEGRATION: ${{ inputs.run-integration }}
+          TUNNEL_RESULT: ${{ needs.kubectl-tunnel.result }}
+          RUN_TUNNEL: ${{ inputs.run-tunnel }}
           ARGO_NAME: ${{ needs.submit.outputs.wf-name }}
           ARGO_UID: ${{ needs.submit.outputs.wf-uid }}
         run: |
@@ -436,8 +438,12 @@ jobs:
           printf '%s\n' "$CANDIDATE_JSON" > candidate.json
           integration=skipped
           if [ "$RUN_INTEGRATION" = true ]; then integration=$INTEGRATION_RESULT; fi
+          tunnel=skipped
+          if [ "$RUN_TUNNEL" = true ]; then tunnel=$TUNNEL_RESULT; fi
           conclusion=failure
-          if [ "$SUBMIT_RESULT" = success ] && { [ "$integration" = success ] || [ "$integration" = skipped ]; }; then
+          if [ "$SUBMIT_RESULT" = success ] \
+            && { [ "$integration" = success ] || [ "$integration" = skipped ]; } \
+            && { [ "$tunnel" = success ] || [ "$tunnel" = skipped ]; }; then
             conclusion=success
           fi
           RESULT_CONCLUSION=$conclusion RESULT_INTEGRATION=$integration \

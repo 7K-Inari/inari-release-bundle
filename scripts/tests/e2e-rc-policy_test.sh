@@ -78,6 +78,11 @@ check "resolver fetches unnamed Helm OCI layers by digest" grep -q '"blob", "fet
 check "agent installs the local digest-verified chart package" grep -q 'helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
+check "candidate result waits for the optional tunnel leg" grep -q 'needs: \[channel-state, resolve, server-integration, submit, kubectl-tunnel\]' .github/workflows/e2e-candidate.yaml
+check "candidate result includes the tunnel outcome" grep -q 'tunnel=\$TUNNEL_RESULT' .github/workflows/e2e-candidate.yaml
+check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\{\{workflow\.parameters\.upgrade-from-(server|console)-ref\}\}"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "previous chart refs require stable tags or full commits" grep -q 'valid_previous_ref' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "promotion receipts revalidate the current RC PR head" grep -q 'requireCurrentRcPullRequest(receipt.rcPullRequest' scripts/rc-candidate.mjs
 check "obsolete upgrade fallback and report importer comments are removed" not_in 'resolve-previous falls back|onExit imports|report \(hard rule' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 
 if (( failures > 0 )); then

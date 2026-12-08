@@ -480,15 +480,19 @@ async function buildPromotionReceipt(input, expectedLockHash, io) {
   return { receipt: { ...receipt, receiptHash: sha256(canonicalJson(receipt)) }, green };
 }
 
+async function requireCurrentRcPullRequest(pullRequestNumber, expectedHead, io) {
+  const pullRequest = await io.readPullRequest(pullRequestNumber);
+  if (pullRequest.headSha !== expectedHead || (pullRequest.state !== "open" && !pullRequest.merged)) {
+    throw new Error("promotion source RC pull request is no longer open at the green head");
+  }
+}
+
 export async function createPromotionReceipt(input, io) {
   validateLock(input.lock);
   if (!Number.isInteger(input.pullRequest) || input.pullRequest < 1) throw new Error("promotion requires a pull request number");
   if (!SHA.test(input.bundleRef)) throw new Error("promotion requires the full RC head commit");
   const lockHash = sha256(canonicalJson(input.lock));
-  const pullRequest = await io.readPullRequest(input.pullRequest);
-  if (pullRequest.headSha !== input.bundleRef) {
-    throw new Error(`RC pull request head ${pullRequest.headSha} is not green candidate ${input.bundleRef}`);
-  }
+  await requireCurrentRcPullRequest(input.pullRequest, input.bundleRef, io);
   const { receipt } = await buildPromotionReceipt(input, lockHash, io);
   return receipt;
 }
@@ -497,6 +501,7 @@ export async function verifyPromotionReceipt(receipt, io) {
   if (receipt?.schemaVersion !== 1 || !DIGEST.test(receipt.receiptHash || "")) {
     throw new Error("invalid promotion receipt schema or hash");
   }
+  await requireCurrentRcPullRequest(receipt.rcPullRequest, receipt.rcHeadSha, io);
   const { receipt: expected, green } = await buildPromotionReceipt({
     pullRequest: receipt.rcPullRequest,
     bundleRef: receipt.rcHeadSha,

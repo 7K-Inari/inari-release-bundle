@@ -503,6 +503,22 @@ describe("current-green RC promotion", () => {
     }
   });
 
+  it("invalidates an existing receipt when the RC PR advances or closes unmerged", async () => {
+    for (const pullRequest of [{ headSha: SHA.older }, { state: "closed", merged: false }]) {
+      const { lock, candidate, result, io } = await greenPromotion();
+      const receipt = await candidateTools.createPromotionReceipt({
+        pullRequest: 7, bundleRef: SHA.bundle, lock, runId: "42", runAttempt: "1",
+      }, io);
+      await assert.rejects(
+        candidateTools.verifyPromotionReceipt(
+          receipt,
+          makePromotionIo(candidate, result, lock, { pullRequest }),
+        ),
+        /no longer open at the green head/,
+      );
+    }
+  });
+
   it("invalidates a receipt when the main component lock or functional chart content changes", async () => {
     const changedLock = makeLock();
     changedLock.server.version = "4.2.1";
