@@ -125,7 +125,7 @@ spec:
           # Vault policy + role inari-e2e-server bound to SA inari-server in
           # ns inari-e2e (gitops/e2e/README.md §Prerequisites).
           vault:
-            addr: "https://vault.int.7kgroup.org"
+            addr: "http://openbao.openbao.svc.cluster.local:8200"
             kvMount: secret
             authMethod: kubernetes
             role: inari-e2e-server

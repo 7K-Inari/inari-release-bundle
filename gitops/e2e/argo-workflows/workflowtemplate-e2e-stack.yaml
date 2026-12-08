@@ -894,7 +894,7 @@ spec:
               extraVolumes: [{name: "git-root", persistentVolumeClaim: {claimName: "inari-e2e-git"}}],
               extraVolumeMounts: [{name: "git-root", mountPath: "/var/lib/inari/git"}],
               vault: {
-                addr: "https://vault.int.7kgroup.org",
+                addr: "http://openbao.openbao.svc.cluster.local:8200",
                 kvMount: "secret",
                 authMethod: "kubernetes",
                 role: "inari-e2e-server"

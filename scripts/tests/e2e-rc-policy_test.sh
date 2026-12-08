@@ -15,6 +15,7 @@ check() {
   fi
 }
 not_in() { ! grep -Eq "$1" "$2"; }
+openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
 
 check "shared candidate workflow exists" test -f .github/workflows/e2e-candidate.yaml
 check "release gate uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/release-e2e.yaml
@@ -55,6 +56,8 @@ check "chart lint keeps release-please version markers valid" grep -q 'min-space
 check "tunnel accepts immutable source images" grep -q 'KUBEPROXY_SOURCE_IMAGE' scripts/e2e/kubectl/kubectl-tunnel.sh
 check "tunnel requires explicit source-build opt-in" grep -q 'ALLOW_SOURCE_BUILD' scripts/e2e/kubectl/kubectl-tunnel.sh
 check "server env has immutable chart bootstrap" grep -q 'targetRevision: inari-server-v' gitops/e2e/env/inari-server.yaml
+check "server env uses reachable OpenBao DNS" openbao_server gitops/e2e/env/inari-server.yaml
+check "Argo env-prep uses reachable OpenBao DNS" openbao_server gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "server env has no edge bootstrap image" not_in 'tag: edge' gitops/e2e/env/inari-server.yaml
 check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
 
