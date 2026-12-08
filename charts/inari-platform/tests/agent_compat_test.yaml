@@ -12,10 +12,10 @@ tests:
           value: inari-agent-compat
       - equal:
           path: data.supportedRange
-          value: ">=0.5.0 <0.6.0"
+          value: ">=0.7.0 <0.8.0"
       - equal:
           path: data.recommended
-          value: "0.5.1"
+          value: "0.7.0"
 
   - it: honors overridden agent values
     set:
