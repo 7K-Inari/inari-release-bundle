@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -174,7 +175,14 @@ func (c *Client) getManifestOnce(ctx context.Context, regToken, repo, ref string
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, "", fmt.Errorf("parse manifest %s: %w", ref, err)
 	}
-	return &m, resp.Header.Get("Docker-Content-Digest"), nil
+	digest := resp.Header.Get("Docker-Content-Digest")
+	if digest == "" {
+		// OCI content digests hash the exact manifest bytes. Some registry/proxy
+		// responses omit Docker-Content-Digest, so derive the same identity
+		// without re-serializing the JSON or trusting the mutable tag.
+		digest = fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+	}
+	return &m, digest, nil
 }
 
 // kickBlob issues a 1-byte range GET for a blob. Harbor's proxy serves it

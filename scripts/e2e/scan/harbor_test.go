@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -216,6 +217,28 @@ func TestScanImageMultiArchAggregatesPlatforms(t *testing.T) {
 		if err != nil || string(body) != testReport {
 			t.Fatalf("report %s not archived verbatim: %v", p, err)
 		}
+	}
+}
+
+func TestResolveTargetsComputesMissingOCIDigest(t *testing.T) {
+	f := &fakeHarbor{
+		t:         t,
+		tagBody:   subManifestJSON,
+		tagDigest: "", // Some OCI artifacts omit Docker-Content-Digest.
+	}
+	c := newFakeClient(t, f)
+	tok, err := c.registryToken(context.Background(), testRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targets, err := c.ResolveTargets(context.Background(), tok, testRepo, testTag)
+	if err != nil {
+		t.Fatalf("headerless OCI manifest should resolve from its content: %v", err)
+	}
+	want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(subManifestJSON)))
+	if len(targets) != 1 || targets[0].Digest != want {
+		t.Fatalf("expected content-derived digest %s, got %+v", want, targets)
 	}
 }
 
