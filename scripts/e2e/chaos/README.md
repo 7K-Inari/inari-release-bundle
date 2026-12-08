@@ -19,7 +19,7 @@ Five bounded resilience scenarios run inside the existing `e2e-stack` weekly wor
 
 ## Scenarios
 
-All faults self-terminate after 120 seconds. Scenarios are sequential; a failed leg prevents later injection.
+Faults have a bounded 120-second native observation window. Scenarios are sequential; a failed leg prevents later injection. `server-pod-delete` uses a one-second Litmus duration and a 120-second post-delete interval: the pinned 3.31.0 implementation deletes exactly one snapshotted pod, then retains continuous probes and the during-fault Playwright gate for the observation window. A zero duration would skip injection entirely.
 
 | `chaos-scenario` | Fault and exact target | Independent proof |
 |---|---|---|

@@ -19,8 +19,11 @@ spec:
       spec:
         components:
           env:
+            # Litmus pod-delete loops while elapsed seconds < total duration.
+            # The 120s interval follows the first delete, guaranteeing one shot
+            # while preserving the native/browser observation window.
             - {name: TOTAL_CHAOS_DURATION, value: "{{.DurationSeconds}}"}
-            - {name: CHAOS_INTERVAL, value: "5"}
+            - {name: CHAOS_INTERVAL, value: "120"}
             - {name: FORCE, value: "false"}
             - {name: TARGET_PODS, value: {{.TargetPods | printf "%q"}}}
             - {name: TARGET_CONTAINER, value: {{.TargetContainer | printf "%q"}}}

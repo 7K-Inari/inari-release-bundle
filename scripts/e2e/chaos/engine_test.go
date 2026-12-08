@@ -84,6 +84,26 @@ func TestOpenFGATimeoutHasBoundedFault(t *testing.T) {
 	}
 }
 
+func TestServerPodDeleteIsSingleShot(t *testing.T) {
+	cfg, err := loadConfig(getenvFor(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := renderEngine(cfg, "server-pod-delete", []string{"server-0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(engine.Manifest)
+	// Litmus repeats pod-delete while elapsed seconds are below the total
+	// duration. A 120s interval after the first delete guarantees one iteration
+	// while retaining the native and browser observation window.
+	for _, want := range []string{`name: TOTAL_CHAOS_DURATION, value: "1"`, `name: CHAOS_INTERVAL, value: "120"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("single-shot server engine missing %q:\n%s", want, text)
+		}
+	}
+}
+
 type recordedCommand struct {
 	name string
 	args []string
