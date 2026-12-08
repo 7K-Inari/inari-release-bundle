@@ -4,22 +4,19 @@ Property-based API testing against the **deployed** inari-server, using the
 official Schemathesis 4.33.4 image. The workflow runs only in `mode=nightly`,
 after both Ginkgo and Playwright have finished (successfully or not), and never
 blocks a PR or release. It hunts HTTP 5xx responses and response-schema
-violations and reports them as JUnit failures in the run's ReportPortal launch.
+violations and reports them as JUnit failures in the run's S3 evidence.
 
 ## Spec source and run contract
 
 The init container pulls:
 
 ```
-ghcr.io/7k-inari/inari-server-openapi:<server-image>  →  /spec/dist/openapi.yaml
+ghcr.io/7k-inari/inari-server-openapi@<locked-digest>  →  /spec/dist/openapi.yaml
 ```
 
-The tag is exactly the workflow's deployed `server-image` (`edge` → `edge`, a
-release `X.Y.Z` → `X.Y.Z`). A missing tag or `dist/openapi.yaml` fails the leg;
-there is deliberately no fallback to `edge`, which could test the wrong
-contract. Nightly runs use unsigned edge images with `cosign-verify=false`, so
-this leg does not add a separate spec-signature check; its integrity anchors
-are GHCR TLS and exact deployed-tag parity. The schema paths already include
+The digest is exactly the candidate's signed server OpenAPI artifact. Missing
+artifacts, signature failures, digest mismatches, or a missing
+`dist/openapi.yaml` fail the leg. The schema paths already include
 `/api/v1`, so `base-url` in `schemathesis.toml` is only
 `https://${E2E_BASE_DOMAIN}`.
 

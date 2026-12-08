@@ -141,7 +141,7 @@ func scenarioName(name string) string {
 }
 
 // Ensure the artifact paths are created before config validation so even an
-// invalid invocation produces a ReportPortal-visible JUnit failure.
+// invalid invocation produces a retained JUnit failure.
 func artifactDirs(getenv func(string) string) (string, string) {
 	return envOr(getenv, "OUT_DIR", "/artifacts/out"), envOr(getenv, "EVIDENCE_DIR", "/artifacts/evidence")
 }

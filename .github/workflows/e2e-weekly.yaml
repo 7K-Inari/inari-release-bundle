@@ -1,0 +1,44 @@
+name: e2e-weekly
+
+# Saturday non-gating load/optional chaos coverage against the selected RC.
+# The reset is still a suspended placeholder and recurring chaos is NOT live.
+# Keep the schedule at load until three green scheduled nightlies + scheduled
+# k6 and an enabled restore-tested reset satisfy the activation gates.
+on:
+  schedule:
+    - cron: "17 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      weekly-suite:
+        type: choice
+        options: [load, chaos, all]
+        default: load
+      chaos-scenario:
+        type: choice
+        options: [all, cnpg-primary-delete, keycloak-latency, nats-outage, openfga-latency, server-pod-delete]
+        default: all
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+concurrency:
+  group: e2e-weekly
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    uses: ./.github/workflows/e2e-candidate.yaml
+    with:
+      channel: rc
+      mode: weekly
+      bundle-ref: ""
+      ha: true
+      include-quarantined: true
+      run-integration: false
+      run-tunnel: false
+      weekly-suite: ${{ inputs.weekly-suite || 'load' }}
+      chaos-scenario: ${{ inputs.chaos-scenario || 'all' }}
+    secrets:
+      ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}

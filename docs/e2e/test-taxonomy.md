@@ -37,8 +37,7 @@ triage, never for gating decisions on their own:
   ad-hoc runs but never alter gating: both layers are nightly-only.
 - `security` — the Harbor/Trivy image scan gate: a workflow step on the
   `e2e-stack` template (release mode only), not a Ginkgo/Playwright label —
-  it surfaces as the `security` JUnit testsuite in the run's ReportPortal
-  launch.
+  it surfaces as the `security` JUnit testsuite in the run's S3 evidence.
 - Go stack suite phases map to surfaces implicitly by spec file
   (`tenant`, `cluster`, `rbac`, `policy`, `disruption`).
 
@@ -46,7 +45,7 @@ triage, never for gating decisions on their own:
 
 | Label | Suite | Rule |
 |---|---|---|
-| `load` | k6 via k6-operator TestRuns — realized (W7) as the sequential `k6-run` legs of the e2e-stack template (`mode=weekly`; `scripts/e2e/load/`), not a Ginkgo/Playwright label | **Never** in PR or release gates; weekly CronWorkflow only |
+| `load` | k6 via k6-operator TestRuns — realized (W7) as the sequential `k6-run` legs of the e2e-stack template (`mode=weekly`; `scripts/e2e/load/`), not a Ginkgo/Playwright label | **Never** in PR or release gates; GitHub-scheduled weekly Argo run only |
 | `fuzz` | Schemathesis via the `fuzz` leg of the e2e-stack template (`mode=nightly`; `scripts/e2e/fuzz/`), not a Ginkgo/Playwright label | **Never** in PR or release gates; nightly only, serialized after Ginkgo and Playwright; surfaces as the `fuzz` JUnit testsuite |
 | `chaos` | LitmusChaos, realized (W9) as five sequential `chaos-run` legs of the e2e-stack template (`mode=weekly`, `weekly-suite=chaos|all`; `scripts/e2e/chaos/`), not a Ginkgo/Playwright label | **Never** in PR or release gates; dedicated env only. Manual chaos-only acceptance is supported. Recurring `weekly-suite=all` stays gated on three green scheduled nightlies + green weekly k6 and an enabled, restore-tested nightly reset; the cron remains `load` until then |
 
@@ -103,9 +102,9 @@ unified:
 | Stage | Ginkgo filter | Playwright filter | Chainsaw | Gating |
 |---|---|---|---|---|
 | **Release gate** (`E2E_MODE=release`, via thin `release-e2e.yaml` → Argo) | `(p0 \|\| smoke) && !quarantine` | `--grep "@p0\|@smoke" --grep-invert @quarantine` | `smoke` set only | **Yes** — blocks the Release PR |
-| **Nightly** (CronWorkflow, `E2E_MODE=nightly`) | `p0 \|\| p1 \|\| p2` incl. `quarantine` | `--grep "@p0\|@p1\|@p2"` incl. `@quarantine` (`continue-on-error`) | all | No — signal + flake sweep |
-| **Upgrade** (`E2E_MODE=upgrade`, phase 2 — W5) | `(p0 \|\| smoke) && !quarantine` (the gate selection, re-run on the upgraded stack) | `--grep "@p0\|@smoke" --grep-invert @quarantine` | full bootstrap set, post-upgrade | **No — non-gating** (suspended CronWorkflow + manual); release-gating flip only after ~2 weeks stable, see below |
-| **Weekly** (CronWorkflow, `E2E_MODE=weekly`, phase 2) | — (W7 k6 + W9 Litmus are workflow legs, not suite labels. k6 runs for `weekly-suite=load|all`; five sequential chaos scenarios run for `chaos|all`, after successful/skipped k6. The default/cron remains `load` until the W9 activation gates.) | Chaos baseline/recovery `@smoke`; during-fault `@p0\|@smoke --grep-invert @quarantine` (NATS `@smoke` only). No standalone weekly Playwright shard | — | No |
+| **Nightly** (GitHub schedule → Argo, `E2E_MODE=nightly`) | `p0 \|\| p1 \|\| p2` incl. `quarantine` | `--grep "@p0\|@p1\|@p2"` incl. `@quarantine` (`continue-on-error`) | all | No — signal + flake sweep |
+| **Upgrade** (`E2E_MODE=upgrade`, phase 2 — W5) | `(p0 \|\| smoke) && !quarantine` (the gate selection, re-run on the upgraded stack) | `--grep "@p0\|@smoke" --grep-invert @quarantine` | full bootstrap set, post-upgrade | **No — non-gating** (dispatch-only until activation); any gate flip requires a separate review |
+| **Weekly** (GitHub schedule → Argo, `E2E_MODE=weekly`, phase 2) | — (W7 k6 + W9 Litmus are workflow legs, not suite labels. k6 runs for `weekly-suite=load|all`; five sequential chaos scenarios run for `chaos|all`, after successful/skipped k6. The default/cron remains `load` until the W9 activation gates.) | Chaos baseline/recovery `@smoke`; during-fault `@p0\|@smoke --grep-invert @quarantine` (NATS `@smoke` only). No standalone weekly Playwright shard | — | No |
 | **PostSync hook** (ArgoCD PostSync after env sync) | `smoke` | `--grep @smoke` | `smoke` | Sync health only |
 
 Notes:
@@ -114,8 +113,8 @@ Notes:
   test never blocks a release.
 - HA is orthogonal to labels: `E2E_HA=1` adds the disruption legs as
   parallel DAG steps with their own `p0` specs.
-- The api-schema conformance driver has no labels of its own; its ReportPortal
-  launch carries `p0` (it is gate-only today).
+- The api-schema conformance driver has no labels of its own; its gate-only
+  JUnit is retained as `p0` evidence.
 - `@p2 @visual` and `@p2 @a11y` join the existing two Playwright shards in the
   nightly. The priority filters exclude them from release, edge, upgrade, and
   smoke runs; they have no separate shards, workflow legs, or gates.
@@ -142,107 +141,71 @@ Notes:
   second `argo submit` in `release-e2e.yaml`, a deliberate follow-up after
   ~2 weeks of stable runs (drill + unsuspension criteria:
   `gitops/e2e/README.md` §upgrade leg).
-- Docs/markdown-only changes on a Release PR intentionally skip the e2e gate
-  (existing `gate` job detection) — unchanged.
+- Only same-repository release-please branches enter the gate; fork PRs and
+  non-release branches skip without receiving secrets.
 
 ---
 
 ## 4. Quarantine lifecycle
 
-Flake containment pipeline (one mechanism across Ginkgo, Playwright, and
-Chainsaw — all suites land in the same ReportPortal launch):
+Flake containment uses the same labels in Ginkgo, Playwright, and Chainsaw;
+execution history and diagnostics stay in Argo Workflows and S3.
 
-1. **Detect.** The nightly CronWorkflow runs the full surface including
-   quarantined tests. CI Playwright runs use `retries: 2`, so a test that
-   passes only on a retry imports into ReportPortal as mixed FAILED+PASSED
-   items under one launch (skipped testcases are dropped at import, so item
-   statuses are clean signal); a test failing outright imports all-FAILED.
-2. **File.** `ui/quarantine-issues.mjs` (nightly, stays in GHA — needs
-   `issues:write`, no cluster) queries ReportPortal for the last 7 days of
-   nightly launches (launch name `nightly-*`, attribute `mode:nightly`) and
-   groups items by stable test identity (pathNames + name; the RP
-   `uniqueId` is launch-specific). A test unstable in 2+ nightly launches
-   gets an issue `[flake]|[failure] <test path> — <test title>` labeled
-   `e2e-flake` (dedupe by test identity; an open issue gets a comment
-   instead of a duplicate). The workflow's synthetic anchors
-   (`e2e.run`/`workflow-outcome`, `upgrade`) and already-quarantined tests
-   are excluded. Auth: the `REPORTPORTAL_API_KEY` repo secret (read-only RP
-   user `e2e-sweeper`, project role CUSTOMER — owner action, see
-   `gitops/e2e/README.md` §Prerequisites; the importer key stays
-   cluster-only). Missing key/unreachable RP ⇒ the sweep skips with a
-   warning and stays exit-0.
-3. **Quarantine.** A human tags the test `quarantine` (and the issue
-   number/reason in a comment). It immediately stops blocking gates.
-4. **Expiry.** Implemented in the sweep: an open `e2e-flake` issue with no
-   **human** activity for **14 days** gets one warning comment (marker
-   `quarantine-sweep:warn-14d`); at **30 days** one escalation comment
-   (marker `quarantine-sweep:escalate-30d`) plus the `quarantine-overdue`
-   label — the test must then be fixed, re-scoped, or deleted. Bot/sweep
-   comments never reset the clock; any human comment does. The sweep never
-   closes issues and never deletes tests — quarantine is a remediation
-   queue, not a graveyard, and enforcement is human.
-5. **Budget visibility.** Implemented in the sweep: the **quarantined-test
-   count** (Playwright `@quarantine` tags + Ginkgo `LabelQuarantine`
-   labels, counted from the specs) is maintained in a pinned
-   `[quarantine-budget]` tracking issue; over `QUARANTINE_BUDGET` (default
-   10) the body flags it and the sweep comments. This is the
-   quarantine-budget signal without a metrics dashboard (Grafana is
-   descoped).
-6. **De-quarantine.** Remove the label and close the issue once the test
-   has been stable in the nightly for ~2 weeks.
+1. **Detect and file.** The GitHub-scheduled nightly resolves the reviewed RC
+   candidate and runs the full surface, including quarantined tests. A human
+   reviews failures/retries in Argo and the retained JUnit/Playwright output,
+   then opens or dedupes an `e2e-flake` issue containing the test identity and
+   Argo/S3 evidence links. Automatic flake mining from an external analytics
+   service is intentionally retired; there is no replacement feed.
+2. **Quarantine.** A human tags the test `quarantine` and records the issue and
+   reason. The gate never selects it; the nightly continues to exercise it.
+3. **Expiry.** `ui/quarantine-issues.mjs` implements the GitHub-only policy: 14
+   days without human activity adds one warning; 30 days adds an escalation and
+   `quarantine-overdue`. Bot comments never reset the clock. The sweep never
+   closes issues or deletes tests.
+4. **Budget visibility.** The same sweep counts Playwright `@quarantine` tags
+   and Ginkgo quarantine labels, then maintains the pinned
+   `[quarantine-budget]` issue. `QUARANTINE_BUDGET` defaults to 10.
+5. **De-quarantine.** Remove the label and close the issue once the test has
+   been stable in the nightly for about two weeks.
 
-`ui/report-flakes.mjs` is **retired** (deleted; ReportPortal history
-replaces it); `quarantine-issues.mjs` (the GitHub-issue pipeline) is
-**kept** — ReportPortal visualizes, GitHub issues *act*.
+`ui/report-flakes.mjs` and external flake-feed credentials are retired.
+`quarantine-issues.mjs` remains only for expiry and budget automation.
 
 ---
 
-## 5. Result contract (labels in reporting)
+## 5. Result contract (immutable evidence)
 
-Every suite leg writes JUnit XML to a shared artifact directory:
+Every suite leg writes portable JUnit XML and its native diagnostics:
 
 ```
 /artifacts/{ginkgo,playwright,chainsaw,apischema,k6,scan,fuzz}/junit.xml
 /artifacts/out/junit.xml                    # one chaos-run leg; S3 key includes chaos/<scenario>/
+/artifacts/out/candidate.json               # resolved tags, full commits, versions, and digests
+/artifacts/out/run-outcome.xml              # synthesized result for aborted/early-failed runs
+/artifacts/out/manifest.txt                 # run/mode/candidate/evidence index
 ```
 
-- The workflow `onExit` handler uploads **all** JUnit to ReportPortal
-  unconditionally — aborted and failed runs still report.
-- Every launch carries attributes: `mode` (`E2E_MODE`), `E2E_RUN_ID`,
-  `server-image`/`console-image` tags, `charts-ref`, plus workflow-only
-  `weekly-suite`/`chaos-scenario` selectors. ReportPortal's trend
-  widgets + analyzer then slice history by mode/label.
-- Playwright additionally writes its HTML report + traces (artifact only);
-  live streaming via `@reportportal/agent-js-playwright` is optional.
-- Schemathesis emits JUnit directly (W8), normalized to the `fuzz` testsuite;
-  its full JUnit, VCR cassette, JSON summary, and crash/replay files are archived
-  at `e2e/<uid>/fuzz/`. The exit-handler's optional `fuzz-junit` input joins the
-  same nightly ReportPortal launch.
-- k6 emits JUnit via `handleSummary` + the vendored k6-summary `jUnit()`
-  (realized in W7: one plain pass/fail testcase per threshold, classname
-  `k6.<scenario>`, artifact keys `e2e/<uid>/k6/<scenario>/junit.xml`); the
-  Harbor scan gate emits a small
-  synthetic JUnit (testsuite `security`, one `image-scan <repo>:<tag>`
-  testcase per candidate image; failures carry the Critical count, the
-  threshold, and the S3 pointer to the full `additions/vulnerabilities`
-  report archived at `e2e/<uid>/scan/reports/`).
-- Chaos emits one `chaos.<scenario>` synthetic JUnit per selected leg at
-  `e2e/<uid>/chaos/<scenario>/junit.xml`, with raw results and browser/domain
-  evidence under the sibling `evidence/` key. Native phase/verdict and the
-  unchanged Litmus `probeSuccessPercentage` are separate testcases from
-  Playwright, domain, cleanup, and recovery verdicts, so a native 100% cannot
-  mask an independent failure. The optional negative-control wrapper is failed
-  by design and still imports through the unconditional exit handler.
-- Artifacts live in a Garage S3 bucket (the platform cluster convention);
-  `retention-days` honored via bucket lifecycle.
-- Skipped testcases are dropped from the ReportPortal **import copy** and
-  never appear in RP (the JUnit plugin would otherwise derive FAILED for any
-  suite containing a skipped descendant); the full JUnit, skips included,
-  remains in the S3 artifact (PR #147).
+- The `resolve` step verifies that flattened parameters equal the canonical
+  candidate JSON, writes that JSON to the run ConfigMap, and archives it at
+  `e2e/<workflow-uid>/candidate.json`.
+- The `onExit` handler archives the manifest, run-outcome JUnit, candidate, and
+  every available suite JUnit to S3, including failed and aborted runs.
+- Playwright also retains HTML, JSON, screenshots, video, and traces.
+- Schemathesis retains JUnit, VCR, JSON summary, schema/config, and crash/replay
+  files under `e2e/<uid>/fuzz/`.
+- k6 emits one plain pass/fail testcase per threshold. The Harbor gate emits
+  the `security` JUnit and full reports at `e2e/<uid>/scan/reports/`.
+- Chaos emits `chaos.<scenario>` JUnit plus raw results and browser/domain
+  evidence under `e2e/<uid>/chaos/<scenario>/`.
+- Full JUnit, including skipped tests, remains unchanged in S3. Any future
+  importer must treat skipped cases according to its own format contract and
+  must not rewrite the archived original.
+- Argo workflow history, S3 artifacts, and GitHub Issues are the operational
+  record; no separate analytics backend is required.
 
-Labels must survive into JUnit: Ginkgo emits labels into the JUnit report
-natively; Playwright tags are part of the test title (already true today —
-the title is what `--grep` matches).
+Labels must survive into JUnit: Ginkgo emits labels natively and Playwright
+keeps tags in test titles.
 
 ---
 

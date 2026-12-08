@@ -1,0 +1,46 @@
+name: e2e-upgrade
+
+# Dispatch-only until the upgrade activation criteria are met. The candidate is
+# always RC; the previous-stable baseline is explicit and never a fallback.
+on:
+  workflow_dispatch:
+    inputs:
+      previous-server-ref:
+        description: Immutable previous-stable server chart tag or full commit
+        required: true
+        type: string
+      previous-console-ref:
+        description: Immutable previous-stable console chart tag or full commit
+        required: true
+        type: string
+      previous-server-image:
+        description: Previous stable server X.Y.Z
+        required: true
+        type: string
+      previous-console-image:
+        description: Previous stable console X.Y.Z
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+jobs:
+  candidate:
+    uses: ./.github/workflows/e2e-candidate.yaml
+    with:
+      channel: rc
+      mode: upgrade
+      bundle-ref: ""
+      ha: false
+      include-quarantined: false
+      run-integration: true
+      run-tunnel: false
+      upgrade-from-server-ref: ${{ inputs.previous-server-ref }}
+      upgrade-from-console-ref: ${{ inputs.previous-console-ref }}
+      upgrade-from-server-image: ${{ inputs.previous-server-image }}
+      upgrade-from-console-image: ${{ inputs.previous-console-image }}
+    secrets:
+      ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}

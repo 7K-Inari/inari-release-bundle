@@ -1,6 +1,6 @@
 # M1W9 LitmusChaos weekly experiments
 
-Five bounded resilience scenarios run inside the existing `e2e-stack` weekly workflow. They use the existing `e2e-env-lock` semaphore, existing persona/artifact secrets, and the existing single-launch ReportPortal importer. There is no ChaosCenter, Grafana, public route, new credential, or PR/release gate.
+Five bounded resilience scenarios run inside the existing `e2e-stack` weekly workflow. They use the existing `e2e-env-lock` semaphore, existing persona/artifact secrets, and S3 evidence path. There is no ChaosCenter, Grafana, public route, new credential, or PR/release gate.
 
 ## Ownership and pins
 
@@ -34,17 +34,14 @@ For the normal gate selection the driver runs Playwright `--grep "@p0|@smoke" --
 
 ## Manual acceptance
 
-Submit each scenario separately against the reviewed/merged bundle SHA. Wait for each run and require `Succeeded` for the five positive scenarios:
+Select each scenario through the RC-resolving weekly caller and require `Succeeded` for the five positive scenarios:
 
 ```sh
-argo submit --from workflowtemplate/e2e-stack -n inari-e2e \
-  -p mode=weekly -p weekly-suite=chaos -p chaos-scenario=<scenario> \
-  -p ha=true -p charts-ref=<merged-bundle-sha> \
-  -p server-image=edge -p console-image=edge -p agent-image=edge \
-  -p server-src-ref=main --wait
+gh workflow run e2e-weekly.yaml --repo 7K-Inari/inari-release-bundle \
+  -f weekly-suite=chaos -f chaos-scenario=<scenario>
 ```
 
-Run the negative control with `chaos-scenario=negative-control`. **Expected:** the workflow ends `Failed`, `chaos.negative-control` imports as failed into the same ReportPortal launch, and its cleanup/domain-recovery/Playwright-recovery checks are green. If the outage does not break all three required probes, the wrapper says the control was ineffective; that is not validation.
+Run the negative control only by direct expert submission with a complete immutable candidate. **Expected:** the workflow ends `Failed`, `chaos.negative-control` is retained as failed JUnit, and its cleanup/domain-recovery/Playwright-recovery checks are green. If the outage does not break all three required probes, the wrapper says the control was ineffective; that is not validation.
 
 The whole workflow holds `e2e-env-lock` from `resolve` through chaos cleanup and `onExit`. A contending workflow therefore remains pending while a fault is active. Do not run a second chaos submission to “speed up” acceptance.
 
@@ -57,7 +54,7 @@ Each leg writes:
 
 JUnit testcases independently cover baseline, native phase/verdict, native `probeSuccessPercentage`, browser checks, scenario invariants, cleanup/leak checks, and recovery. The score testcase is named `resilience score = <value>%` (prefixed by engine where needed). It is the unchanged Litmus score, not a weighted score. A native 100% cannot hide a failed independent check.
 
-The existing `onExit` handler imports all optional chaos wrappers into the run's **one** ReportPortal launch, including failed/aborted runs, with `weekly-suite` and `chaos-scenario` attributes. Raw Playwright XML remains evidence only, avoiding duplicate ReportPortal items.
+The existing `onExit` handler archives all optional chaos wrappers, raw Playwright XML, candidate JSON, and a run manifest to S3, including failed/aborted runs.
 
 ## Cleanup and break-glass
 
@@ -79,12 +76,12 @@ Then run an ordinary `mode=smoke` workflow before further chaos. GitOps installa
 
 ## Activation gates — currently not live
 
-`cronworkflow-weekly.yaml` remains explicitly `weekly-suite: load`. Change it to `all` in a separate activation PR only after **both**:
+`.github/workflows/e2e-weekly.yaml` defaults to `weekly-suite: load`. Change the scheduled default to `all` in a separate activation PR only after **both**:
 
 1. the fuzz-stability successor is merged, at least three consecutive scheduled nightlies are green across env-prep, Ginkgo, Playwright, and fuzz, and the latest scheduled weekly k6 run is green;
 2. `e2e-nightly-reset` is enabled and has a successful semaphore-coordinated restore proof.
 
-The reset is a suspended placeholder as of 2026-11-13, so this implementation does **not** claim a live chaos schedule. Activation preserves Saturday 02:17 UTC, `concurrencyPolicy: Forbid`, and the Sunday 01:17 reset spacing. Observe the first scheduled load+chaos run green before calling activation complete. Chaos remains non-gating forever.
+The reset is a suspended placeholder as of 2026-11-13, so this implementation does **not** claim a live chaos schedule. Activation preserves Saturday 02:17 UTC, the non-cancelling GitHub concurrency group, Argo semaphore, and Sunday 01:17 reset spacing. Observe the first scheduled load+chaos run green before calling activation complete. Chaos remains non-gating forever.
 
 ## Static tests
 
@@ -94,4 +91,4 @@ go test ./...
 node --test reporter.test.mjs
 ```
 
-CI runs both. The tests cover environment/manifest guards, all engine rendering and pins, native result parsing, JUnit independence, exact-name cleanup, protected-read classification, workflow selection, and the load-only cron.
+CI runs both. The tests cover environment/manifest guards, all engine rendering and pins, native result parsing, JUnit independence, exact-name cleanup, protected-read classification, workflow selection, and the load-only schedule.

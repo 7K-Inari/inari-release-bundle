@@ -5,7 +5,7 @@ environment, selected by the e2e-stack WorkflowTemplate's **weekly** mode
 (`gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml`, `k6-run`
 template). **Load tests NEVER run in PR or release gates** (hard rule 6);
 threshold violations fail the weekly run (k6 nonzero exit → leg failure →
-run Failed → ReportPortal signal) but never block a release.
+run Failed → retained JUnit signal) but never block a release.
 
 ## Scenarios
 
@@ -44,10 +44,9 @@ identically from a local checkout and inside the runner pod.
 - `k6-summary.js` — vendored jslib k6-summary 0.1.0 (MIT) so runner pods
   never egress to jslib.k6.io. Its `jUnit()` emits one plain pass/fail
   `<testcase>` per threshold — no `time` attributes, no `<skipped/>` — which
-  the ReportPortal import path tolerates by construction (PRs #145/#147).
-  Both the testsuite name and testcase classname are `k6.<scenario>`:
-  ReportPortal uses the suite name for its item hierarchy (and ignores the
-  classname), so this keeps the three scenarios distinguishable in a launch.
+  portable JUnit consumers tolerate by construction (PRs #145/#147).
+  Both the testsuite name and testcase classname are `k6.<scenario>`, keeping
+  the three scenarios distinguishable in retained evidence.
   `handleSummary` also returns the `stdout` key (exporting it suppresses the
   console summary otherwise) and prints the JUnit between `---K6-JUNIT-*---`
   sentinels — the PRIMARY extraction path: the k6-run step reads it from the

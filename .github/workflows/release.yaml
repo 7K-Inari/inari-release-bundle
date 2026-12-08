@@ -102,14 +102,20 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Push chart as OCI artifact
+        id: push
         # Org-level namespace shared with the agent chart; never
         # derive this from the repo name (the repo was renamed once already).
-        run: helm push "dist/${{ steps.chart.outputs.name }}-${{ steps.chart.outputs.version }}.tgz" oci://ghcr.io/7k-inari/charts
+        run: |
+          out="$(helm push "dist/${{ steps.chart.outputs.name }}-${{ steps.chart.outputs.version }}.tgz" oci://ghcr.io/7k-inari/charts 2>&1)"
+          echo "$out"
+          digest="$(echo "$out" | grep -oE 'sha256:[a-f0-9]{64}' | tail -1)"
+          test -n "$digest" || { echo "Helm did not return a chart digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Verify published chart
         run: |
           TAG="${{ steps.chart.outputs.version }}"
-          for i in $(seq 1 12); do
+          for _ in $(seq 1 12); do
             if helm show chart "oci://ghcr.io/7k-inari/charts/${{ steps.chart.outputs.name }}" --version "$TAG" > /dev/null 2>&1; then
               echo "Published ${{ steps.chart.outputs.name }}:$TAG verified"
               exit 0
@@ -118,3 +124,44 @@ jobs:
           done
           echo "::error::chart not visible in GHCR after push"
           exit 1
+
+      - name: Record immutable chart metadata
+        env:
+          CHART_NAME: ${{ steps.chart.outputs.name }}
+          CHART_VERSION: ${{ steps.chart.outputs.version }}
+          CHART_PATH: ${{ matrix.chart-path }}
+          CHART_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          content_digest=$(scripts/rc-candidate.sh digest --bundle-root "$GITHUB_WORKSPACE" \
+            --bundle-ref "$GITHUB_SHA" --chart-path "$CHART_PATH")
+          channel=$(awk '/^  inari.io\/release-channel:/ {gsub(/"/, "", $2); print $2; exit}' "$CHART_PATH/Chart.yaml")
+          lock_hash=$(awk '/^  inari.io\/candidate-lock-hash:/ {gsub(/"/, "", $2); print $2; exit}' "$CHART_PATH/Chart.yaml")
+          channel=${channel:-stable}
+          promoted_candidate=""
+          promotion_receipt=""
+          if [ -f rc-promotion.lock.json ]; then
+            promoted_candidate=$(jq -r --arg name "$CHART_NAME" --arg version "$CHART_VERSION" \
+              'if .rcCharts[$name].stableVersion == $version then .sourceCandidateId // "" else "" end' rc-promotion.lock.json)
+            if [ -n "$promoted_candidate" ]; then
+              promotion_receipt=$(jq -r .receiptHash rc-promotion.lock.json)
+            fi
+          fi
+          jq -cnS \
+            --arg name "$CHART_NAME" \
+            --arg version "$CHART_VERSION" \
+            --arg digest "$CHART_DIGEST" \
+            --arg sourceSha "$GITHUB_SHA" \
+            --arg channel "$channel" \
+            --arg lockHash "$lock_hash" \
+            --arg contentDigest "$content_digest" \
+            --arg promotedCandidate "$promoted_candidate" \
+            --arg promotionReceipt "$promotion_receipt" \
+            '{schemaVersion: 2, chart: $name, version: $version, digest: $digest, sourceSha: $sourceSha, channel: $channel, lockHash: $lockHash, contentDigest: $contentDigest}
+              + if $promotedCandidate != "" then {promotedFrom: {candidateId: $promotedCandidate, receiptHash: $promotionReceipt}} else {} end' \
+            > chart-release.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chart-release-${{ steps.chart.outputs.name }}-${{ steps.chart.outputs.version }}
+          path: chart-release.json
+          if-no-files-found: error

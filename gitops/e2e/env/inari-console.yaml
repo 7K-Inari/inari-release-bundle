@@ -14,7 +14,7 @@ spec:
   project: inari-e2e
   source:
     repoURL: https://github.com/7K-Inari/inari-release-bundle.git
-    targetRevision: main
+    targetRevision: inari-console-v0.5.0
     path: charts/inari-console
     helm:
       releaseName: inari-console
@@ -23,10 +23,9 @@ spec:
       valuesObject:
         bundle:
           repository: harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-ui-bundle
-          # Steady state tracks inari-ui main ("edge") — same rationale as
-          # the server app: the suites track the current console. env-prep
-          # overrides per run; the oras init container pulls at pod start.
-          tag: "edge"
+          # Immutable bootstrap only. env-prep always replaces this with the
+          # selected console tag@digest before any suite runs.
+          tag: "2.0.0"
         gateway:
           name: internet-gateway
           namespace: istio

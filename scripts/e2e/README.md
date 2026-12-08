@@ -13,12 +13,10 @@ gate: a thin wrapper that resolves the candidate artifact set and submits
 the Argo WorkflowTemplate `e2e-stack`
 (`gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml`) on the
 persistent e2e environment — the stack leg (env re-convergence → seed →
-suite legs → JUnit → ReportPortal) lives in the cluster. The kind-era
+suite legs → JUnit/native evidence → S3) lives in the cluster. The kind-era
 reusable GHA workflow `.github/workflows/e2e-stack.yaml` is retired.
-Docs/markdown-only changes pushed to a Release PR
-intentionally skip the e2e jobs (the workflow's `gate` job detects them and
-reports success) — e2e "not running" on such pushes is expected, not a CI
-outage. Suites are organized by surface (per the approved e2e
+Only same-repository release-please PRs enter the gate. Fork and non-release
+branches skip without secrets; every accepted update resolves a fresh candidate. Suites are organized by surface (per the approved e2e
 architecture plan §1, "Unified testing folder structure"):
 
 ```
@@ -67,92 +65,70 @@ scripts/e2e/
 | Suite | Path | Runner | CI trigger | Gating |
 |---|---|---|---|---|
 | Golden path (fast leg) | `stack/` (Go/Ginkgo suite, `E2E_HA=0`) | `go test -tags=e2e -count=1 -timeout 40m -json ./... -args "--ginkgo.label-filter=(p0\|\|smoke)&&!quarantine" --ginkgo.junit-report=junit.xml` from `scripts/e2e/stack/` (nested module — won't resolve from the repo root). Locally the suite provisions the whole kind stack in-process, then asserts; on the e2e env it attaches to the seed's `e2e-handoff` ConfigMap (`E2E_HANDOFF_CONFIGMAP`) instead. Quarantined Go specs (`Label("quarantine")`) are excluded by the label filter. | release gate: `release-e2e.yaml` submits the Argo WorkflowTemplate `e2e-stack` (`mode=release`, gate label selection) on the persistent e2e environment | **Yes** — `release-e2e.yaml` waits on the Argo run |
-| Golden path (HA leg) | `stack/` (Go/Ginkgo suite, `E2E_HA=1` flips helm replica values + unlocks disruption specs) | same, with `E2E_HA=1` + `E2E_MIGRATIONS_DIR` (`SERVER_MIGRATIONS_DIR` kept as a legacy alias) | the Argo CronWorkflow `e2e-nightly` runs HA; the release gate submits `ha=true`; otherwise manual `argo submit -p ha=true` | Yes on release runs (gate), non-blocking in the nightly |
+| Golden path (HA leg) | `stack/` (Go/Ginkgo suite, `E2E_HA=1` flips helm replica values + unlocks disruption specs) | same, with `E2E_HA=1` + `E2E_MIGRATIONS_DIR` (`SERVER_MIGRATIONS_DIR` kept as a legacy alias) | the GitHub-scheduled nightly Argo run executes HA; the release gate submits `ha=true`; otherwise manual `argo submit -p ha=true` | Yes on release runs (gate), non-blocking in the nightly |
 | Render-path validation (M5W2 + M5W3-2 keycloak, operator sunset) | `stack/renderpath_test.go` + `stack/suite/renderpath.go` (Ginkgo Ordered specs, `Label("renderpath")` — no priority label, so the gate/nightly filters never select them) | handoff-attached to a provisioned stack: provision with `KEEP_CLUSTER=true E2E_PROVISION_ONLY=1 E2E_HANDOFF_PATH=… go test -tags=e2e ./...` from `scripts/e2e/stack/`, then `E2E_HANDOFF_PATH=… go test -tags=e2e . -args --ginkgo.label-filter=renderpath` | none — manual validation suite | No — manual only |
-| API schema conformance | `api/api_schema_e2e_test.go` | `go test -tags=e2e` inside the inari-server checkout at the pinned tag | Argo WorkflowTemplate `apischema` task (`mode=release` only, after the seed) | Yes — release gate only |
-| API fuzz (W8) | `fuzz/` (`schemathesis.toml`, Python stdlib runner/token/tenant helpers, contract tests) + the `fuzz` leg in the e2e-stack WorkflowTemplate | `st run` against the OpenAPI OCI tag matching `server-image`; tests: `python3 -m unittest discover -s scripts/e2e/fuzz -p 'test_*.py'` | `mode=nightly` only, serialized after both Ginkgo and Playwright outcomes; emits `fuzz` JUnit + VCR/JSON/crash reports to S3/ReportPortal | **No — never in PR or release gates**; unexpected 5xx (except deliberate 501) and schema violations fail the nightly leg |
+| API schema conformance | `api/api_schema_e2e_test.go` | `go test -tags=e2e` inside the inari-server checkout at the locked full commit | Argo WorkflowTemplate `apischema` task (`mode=release` only, after the seed) | Yes — release gate only |
+| API fuzz (W8) | `fuzz/` (`schemathesis.toml`, Python stdlib runner/token/tenant helpers, contract tests) + the `fuzz` leg in the e2e-stack WorkflowTemplate | `st run` against the OpenAPI OCI tag matching `server-image`; tests: `python3 -m unittest discover -s scripts/e2e/fuzz -p 'test_*.py'` | `mode=nightly` only, serialized after both Ginkgo and Playwright outcomes; emits `fuzz` JUnit + VCR/JSON/crash reports to S3 | **No — never in PR or release gates**; unexpected 5xx (except deliberate 501) and schema violations fail the nightly leg |
 | Console UI e2e | `ui/` (Playwright Test) + `lib/ui-proxy.mjs` + `ui/seed/seed-personas.mjs` | `npx playwright test --config playwright.config.ci.ts --grep @p0 --grep-invert @quarantine` in `ui/` | Argo WorkflowTemplate `playwright` tasks (2 shards, every mode except `weekly`) | Yes on release runs (gate), non-blocking otherwise |
-| Golden path (nightly, incl. quarantined Go specs) | `stack/` (Go/Ginkgo suite) | same as the fast leg, but the label filter is `p0\|\|p1\|\|p2` so `Label("quarantine")` specs run | Argo CronWorkflow `e2e-nightly` (`gitops/e2e/argo-workflows/cronworkflow-nightly.yaml`, `mode=nightly`, cron 03:17 UTC + manual `argo submit`) | No — nightly only, non-blocking |
-| Console UI e2e (full, incl. quarantine) | `ui/` (Playwright Test) | `npx playwright test --config playwright.config.ci.ts --grep "@p0\|@p1\|@p2"` (includes `@quarantine`, `continue-on-error`) | same Argo CronWorkflow `e2e-nightly` run — single env re-convergence, playwright legs run the full tag set | No — nightly only, non-blocking |
-| Console visual + accessibility (W8) | `ui/specs/visual/` (+ committed container-locked snapshots) and `ui/specs/a11y/` | targeted: `npx playwright test --grep "@visual\|@a11y"` in `ui/`; normal runs use the existing priority filters | the existing two `playwright` shards select both `@p2` layers in `mode=nightly`; no new workflow leg | No — `@p2` keeps both layers out of release, edge, upgrade, and smoke gates |
-| Upgrade path (previous stable → candidate) | reuses `stack/` + `ui/` gate selections on the upgraded env; the leg itself lives in `gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml` (`mode=upgrade`: resolve-previous → env-prep-previous → fixture → candidate env-prep → suites → upgrade-assert) | Argo workflow on the live env; Ginkgo `(p0\|\|smoke)&&!quarantine` + Playwright `--grep "@p0\|@smoke" --grep-invert @quarantine` + fixture-survival JUnit | `cronworkflow-upgrade.yaml` (**suspended** until the first post-sunset stable inari-server release) + manual `argo submit -p mode=upgrade`; drill runbook in `gitops/e2e/README.md` | No — non-gating; release-gating flip is a follow-up after ~2 weeks stable |
+| Golden path (nightly, incl. quarantined Go specs) | `stack/` (Go/Ginkgo suite) | same as the fast leg, but the label filter is `p0\|\|p1\|\|p2` so `Label("quarantine")` specs run | GitHub `.github/workflows/e2e-nightly.yaml` (03:17 UTC or dispatch) → shared resolver → Argo `mode=nightly` | No — nightly only, non-blocking |
+| Console UI e2e (full, incl. quarantine) | `ui/` (Playwright Test) | `npx playwright test --config playwright.config.ci.ts --grep "@p0\|@p1\|@p2"` (includes `@quarantine`, `continue-on-error`) | the same GitHub-scheduled nightly Argo run — single env re-convergence, playwright legs run the full tag set | No — nightly only, non-blocking |
+| Console visual + accessibility (W8) | `ui/specs/visual/` (+ committed container-locked snapshots) and `ui/specs/a11y/` | targeted: `npx playwright test --grep "@visual\|@a11y"` in `ui/`; normal runs use the existing priority filters | the existing two `playwright` shards select both `@p2` layers in `mode=nightly`; no new workflow leg | No — `@p2` keeps both layers out of release, upgrade, and smoke gates |
+| Upgrade path (previous stable → candidate) | reuses `stack/` + `ui/` gate selections on the upgraded env; the leg itself lives in `gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml` (`mode=upgrade`: resolve-previous → env-prep-previous → fixture → candidate env-prep → suites → upgrade-assert) | Argo workflow on the live env; Ginkgo `(p0\|\|smoke)&&!quarantine` + Playwright `--grep "@p0\|@smoke" --grep-invert @quarantine` + fixture-survival JUnit | `.github/workflows/e2e-upgrade.yaml` (dispatch-only with an explicit previous-stable baseline); drill runbook in `gitops/e2e/README.md` | No — non-gating; release-gating flip is a follow-up after ~2 weeks stable |
 | Harbor image scan gate (W6) | `scan/` (Go driver: resolve tag → per-platform digests → register → trigger → poll → threshold → report) + the `harbor-scan-gate` leg in `gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml` | `go run .` in `scan/` (unit tests: `go test ./...`); on the cluster the leg runs it against Harbor's in-cluster core service (project `ghcr-proxy`) | the `e2e-stack` WorkflowTemplate in `mode=release` (parallel with cosign-verify, before env-prep); emits the `security` JUnit + full CVE reports in S3 | **Yes** — fails the release run when any candidate image exceeds `scan-critical-threshold` (default 0) Critical CVEs |
-| Load suite (W7) | `load/` (k6 scenarios: permissions-cache, login-storm, provisioning-outbox — flat layout, vendored k6-summary; see `load/README.md`) + the `k6-run` legs in the e2e-stack WorkflowTemplate (`mode=weekly`) | k6-operator TestRuns on the e2e env (`harbor.7kgroup.org/ghcr-proxy/grafana/k6-operator` runner); locally any `k6 run` with the contract env vars | `cronworkflow-weekly.yaml` (enabled after the W7 acceptance run) — Saturday 02:17 UTC, ~23h ahead of the nightly reset; manual: `argo submit --from workflowtemplate/e2e-stack -n inari-e2e -p mode=weekly -p load-duration=2m` | **No — never in PR or release gates** (hard rule 6); threshold breaches fail the weekly run (k6 nonzero exit) and land in ReportPortal |
+| Load suite (W7) | `load/` (k6 scenarios: permissions-cache, login-storm, provisioning-outbox — flat layout, vendored k6-summary; see `load/README.md`) + the `k6-run` legs in the e2e-stack WorkflowTemplate (`mode=weekly`) | k6-operator TestRuns on the e2e env (`harbor.7kgroup.org/ghcr-proxy/grafana/k6-operator` runner); locally any `k6 run` with the contract env vars | `.github/workflows/e2e-weekly.yaml` — Saturday 02:17 UTC or dispatch, resolving the selected RC before Argo submission | **No — never in PR or release gates** (hard rule 6); threshold breaches fail the weekly run (k6 nonzero exit) and are archived in S3 |
 | Chaos resilience (W9) | `chaos/` (stdlib Go driver, pinned Litmus 3.31.0 experiments/engines, Playwright marker reporter) + five sequential `chaos-run` legs and `chaos-rbac.yaml` | `go test ./...` and `node --test reporter.test.mjs` in `chaos/`; live: `argo submit --from workflowtemplate/e2e-stack -n inari-e2e -p mode=weekly -p weekly-suite=chaos -p chaos-scenario=<scenario> -p ha=true ...` (see `chaos/README.md`) | manual chaos-only acceptance now; scheduled `weekly-suite=all` only after three green scheduled nightlies + latest scheduled k6 and an enabled restore-tested reset. Cron remains `load` until then | **No — never in PR or release gates**; each leg emits `chaos.<scenario>` JUnit/native score + S3 evidence. Manual negative-control intentionally fails then recovers |
 | kubectl access | `kubectl/kubectl-access.sh` | bash script (docker etcd + kube-apiserver; no kind) | not wired into CI yet | No — manual scenario |
-| kubectl tunnel (gateway) | `kubectl/kubectl-tunnel.sh` | bash script (docker etcd + kube-apiserver + Keycloak + postgres + OpenFGA + kubeproxy + tunnel-agent; no kind). Builds `inari/kubeproxy:e2e` and `inari/agent:e2e` from sibling checkouts (`INARI_SERVER_DIR`/`INARI_AGENT_DIR`); asserts impersonation, 503 upgrade path, 410 kill-switch, per-cluster client revoke, max-lifetime reaper | `e2e-nightly.yaml` job `kubectl-tunnel` (builds inari-server at the resolved tag + inari-agent main) | No — nightly only, non-blocking |
+| kubectl tunnel (gateway) | `kubectl/kubectl-tunnel.sh` | bash script (docker etcd + kube-apiserver + Keycloak + postgres + OpenFGA + kubeproxy + tunnel-agent; no kind). Pulls both components from exact tag@digest inputs; local source builds require `ALLOW_SOURCE_BUILD=1`; asserts impersonation, 503 upgrade path, 410 kill-switch, per-cluster client revoke, max-lifetime reaper | the shared candidate workflow's `kubectl-tunnel` job (both stable component images by digest, source checkouts at full locked commits) | No — nightly only, non-blocking |
 
 ## Workflow call graph
 
 ```
-release-e2e.yaml  (Release-PR gate, thin wrapper: gate → resolve → submit/wait
-                   + server-integration; submits Argo WorkflowTemplate
-                   e2e-stack mode=release and posts RP/Argo links to the PR)
+release-e2e.yaml       (same-repo release-please PR opened/synchronize:
+                        classify stable|RC → e2e-candidate.yaml)
+e2e-nightly.yaml      (03:17 UTC, non-blocking, full RC surface + tunnel)
+e2e-weekly.yaml       (Saturday 02:17 UTC, non-blocking RC load/optional chaos)
+e2e-upgrade.yaml      (dispatch-only RC candidate + explicit stable baseline)
+        │
+        └─ e2e-candidate.yaml: resolve once → candidate.json + summary →
+           source-SHA integration/tunnel → Argo submit/wait → PR result
 
-edge.yml          (per-merge edge releases; e2e-trigger submits e2e-stack
-                   mode=edge fire-and-forget — skipped on docs-only merges)
+edge.yml              (unchanged per-main chart publication; never an E2E input)
 
 Argo (cluster, ns inari-e2e)
-├── CronWorkflow e2e-nightly   (03:17 UTC, mode=nightly, full surface
-│                               incl. quarantined, HA)
-├── CronWorkflow e2e-weekly    (Saturday 02:17 UTC, mode=weekly, weekly-suite=load;
-│                               W9 chaos activates to all only after stability+reset gates)
-└── CronWorkflow e2e-upgrade   (suspended until the first post-sunset
-                                stable inari-server release)
-
-e2e-nightly.yaml  (GHA remainder, cron + dispatch, non-blocking — no cluster
-                   legs: quarantine-sweep (ReportPortal-fed: files/expires
-                   e2e-flake issues + the pinned quarantine budget;
-                   issues:write, no cluster) + the docker-only kubectl-tunnel
-                   scenario)
+└── WorkflowTemplate e2e-stack: validate candidate → verify signatures →
+    converge exact chart commit + image/chart digests → seed → suites →
+    candidate.json + JUnit + native diagnostics + manifest in S3
 ```
 
+A Release PR update cancels its older GitHub run and stops older same-PR Argo
+submissions. Scheduled runs select only the highest published bundle RC that
+matches the reviewed stable-component lock; before one exists they fail red and
+non-blocking rather than selecting a stable bundle. Reruns reuse and revalidate
+the first attempt's recorded bundle tag.
+
 Artifacts live in the Garage S3 bucket (`argo-workflows-artifacts`,
-`e2e/<workflow-uid>/...` — JUnit per leg, env-prep summaries, logs) with
-bucket-lifecycle retention; the onExit handler imports every leg's JUnit
-into ReportPortal as one launch per run.
+`e2e/<workflow-uid>/...`) with bucket-lifecycle retention. Candidate JSON is
+also uploaded as a GitHub Actions artifact and shown in the PR/check summary.
 
 ## Flakiness containment
 
 The gate NEVER runs a quarantined test — the direct analog of inari-server's
 `flaky` build-tag convention.
 
-- **Gate command** (Argo `e2e-stack` `mode=release`, submitted by
-  `release-e2e.yaml`):
-  `npx playwright test --config playwright.config.ci.ts --grep @p0 --grep-invert @quarantine`.
-  CI runs with `retries: 2`, so a test that passes only after a retry is
-  green in the gate but recorded as a flake candidate.
-- **Flake history** lives in ReportPortal (project `inari-e2e`): every suite
-  leg's JUnit imports as one launch per run (name `<mode>-<uid>`, attribute
-  `mode:nightly`), so a test passing only after a retry shows as mixed
-  FAILED+PASSED items and a recurring failure as all-FAILED across launches.
-  (`ui/report-flakes.mjs` + the `ui-e2e-flakes-*` artifacts were retired with
-  the ReportPortal feed.)
-- **Quarantine policy** (manual part): when an `e2e-flake` issue is triaged,
-  tag the test `@quarantine` in its spec title. Quarantined tests are
-  excluded from the gate (`--grep-invert @quarantine`) and run only in the
-  nightly. De-quarantine (remove the tag, close the issue) once the test
-  has been stable in the nightly for ~2 weeks.
-- **Quarantined Go specs** (stack suite): label the spec
-  `Label("quarantine")` (see `stack/suite/labels.go`), with the issue
-  number/reason in a comment. The release gate's label filter
-  (`(p0||smoke)&&!quarantine`) never selects it; the nightly filter
-  (`p0||p1||p2`) always does — the label analog of inari-server's `flaky`
-  build tag. De-quarantine by removing the label once stable in the nightly
-  for ~2 weeks.
-- **Quarantine automation** (`ui/quarantine-issues.mjs`, nightly only —
-  docs/e2e/test-taxonomy.md §4): queries ReportPortal for tests unstable
-  (flaky or recurring-failure) in 2+ nightly launches within 7 days and
-  files/dedupes issues titled `[flake]|[failure] <test path> — <test title>`
-  labeled `e2e-flake` (an open issue for the same test gets a comment with
-  the new occurrences). It also enforces the **expiry policy** (14 days
-  without human activity ⇒ warning comment; 30 days ⇒ escalation comment +
-  `quarantine-overdue` label — fix, re-scope, or delete the test) and
-  maintains the pinned `[quarantine-budget]` issue with the
-  quarantined-test count (budget 10). Auth: read-only `REPORTPORTAL_API_KEY`
-  repo secret (RP user `e2e-sweeper`, CUSTOMER role — owner action, see
-  `gitops/e2e/README.md` §Prerequisites); `DRY_RUN=1` plans without
-  mutating GitHub. ReportPortal visualizes, GitHub issues act.
+- **Gate command:** Playwright uses `--grep @p0 --grep-invert @quarantine`;
+  Ginkgo uses `(p0||smoke)&&!quarantine`.
+- **Nightly:** both runners include their full `p0||p1||p2` selection,
+  including quarantine, against the selected RC.
+- **File/triage:** a maintainer opens or dedupes an `e2e-flake` issue with the
+  test identity and Argo/S3 evidence links. There is no automatic external
+  flake-analytics feed.
+- **Quarantine:** tag Playwright `@quarantine` or Ginkgo
+  `Label("quarantine")`, with the issue/reason in a comment. Remove the label
+  and close the issue after about two stable nightly weeks.
+- **Automation:** `ui/quarantine-issues.mjs` handles only GitHub-only expiry
+  (14-day warning, 30-day `quarantine-overdue`) and the pinned
+  `[quarantine-budget]` issue (default budget 10). `DRY_RUN=1` plans without
+  mutating GitHub.
 
 ## Running locally
 

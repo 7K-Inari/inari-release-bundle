@@ -4,7 +4,7 @@ description: >-
   Inari control-plane API server (inari-server) — tenant/org management,
   catalog, resources inventory.
 type: application
-version: 0.2.0 # x-release-please-version
+version: 0.2.0  # x-release-please-version
 appVersion: 4.1.1
 maintainers:
   - name: 7K-Inari
@@ -31,3 +31,7 @@ dependencies:
     version: 0.88.0
     repository: https://flipt-io.github.io/helm-charts
     condition: flipt.enabled
+
+annotations:
+  inari.io/release-channel: "stable"
+  inari.io/candidate-lock-hash: ""

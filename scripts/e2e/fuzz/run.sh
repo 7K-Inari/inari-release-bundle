@@ -35,7 +35,7 @@ STATUS=$?
 set -e
 
 if [ -s /artifacts/out/junit.xml ]; then
-  # Keep the ReportPortal suite name stable across Schemathesis releases.
+  # Keep the JUnit suite name stable across Schemathesis releases.
   sed -i 's/<testsuite name="[^"]*"/<testsuite name="fuzz"/' /artifacts/out/junit.xml
 else
   echo "fuzz: Schemathesis did not write /artifacts/out/junit.xml (exit $STATUS)" >&2

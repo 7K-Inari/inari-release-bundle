@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Static fail-closed policy for every bundle E2E entrypoint.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+failures=0
+check() {
+  local name=$1
+  shift
+  if "$@"; then
+    echo "ok: $name"
+  else
+    echo "FAIL: $name" >&2
+    failures=$((failures + 1))
+  fi
+}
+not_in() { ! grep -Eq "$1" "$2"; }
+
+check "shared candidate workflow exists" test -f .github/workflows/e2e-candidate.yaml
+check "release gate uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/release-e2e.yaml
+check "nightly uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/e2e-nightly.yaml
+check "weekly uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/e2e-weekly.yaml
+check "candidate workflow records Argo UID and S3 prefix" grep -q 'wf-uid' .github/workflows/e2e-candidate.yaml
+check "Argo enriches candidate evidence with submission metadata" grep -q 'runContext.argo' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "release gate has no edge mode" not_in 'options:.*edge|default: edge|mode=edge|server-image=edge|server-src-ref=main' .github/workflows/release-e2e.yaml
+check "release gate never uses pull_request_target" not_in 'pull_request_target' .github/workflows/release-e2e.yaml
+check "nightly has no floating component source or image" not_in 'ref: main|server-image=edge|console-image=edge|agent-image=edge|server-src-ref=main' .github/workflows/e2e-nightly.yaml
+check "edge publication no longer submits E2E" not_in 'e2e-trigger|argo submit|server-image=edge' .github/workflows/edge.yml
+
+check "Argo requires candidate evidence" grep -q 'name: candidate-json' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "Argo has immutable digest parameters" grep -q 'name: server-image-digest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "Argo has exact agent chart digest" grep -q 'name: agent-chart-digest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "Argo has no edge mode" not_in '"edge"|value: edge' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "Argo has no floating main candidate" not_in 'value: main' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "Argo has no agent edge/latest chart fallback" not_in 'AGENT_CHART_VERSION_EDGE|latest published chart|VERSION_ARGS:-latest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "Argo has no ReportPortal integration" not_in '[Rr]eport[Pp]ortal|REPORTPORTAL|reportportal|RP_API_KEY|RP_ENDPOINT' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "ReportPortal ExternalSecret removed" test ! -e gitops/e2e/argo-workflows/reportportal-importer-secret.yaml
+check "old nightly CronWorkflow removed" test ! -e gitops/e2e/argo-workflows/cronworkflow-nightly.yaml
+check "old weekly CronWorkflow removed" test ! -e gitops/e2e/argo-workflows/cronworkflow-weekly.yaml
+check "old upgrade CronWorkflow removed" test ! -e gitops/e2e/argo-workflows/cronworkflow-upgrade.yaml
+
+check "console provisioner has no edge fallback" not_in 'envOr\("CONSOLE_BUNDLE_TAG", "edge"\)' scripts/e2e/stack/suite/provision.go
+check "tunnel accepts immutable source images" grep -q 'KUBEPROXY_SOURCE_IMAGE' scripts/e2e/kubectl/kubectl-tunnel.sh
+check "tunnel requires explicit source-build opt-in" grep -q 'ALLOW_SOURCE_BUILD' scripts/e2e/kubectl/kubectl-tunnel.sh
+check "server env has immutable chart bootstrap" grep -q 'targetRevision: inari-server-v' gitops/e2e/env/inari-server.yaml
+check "server env has no edge bootstrap image" not_in 'tag: edge' gitops/e2e/env/inari-server.yaml
+check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
+
+check "RC candidates declare stable component channel" grep -q 'componentChannel: "stable"' scripts/rc-candidate.mjs
+check "Argo independently requires stable components" grep -q 'componentChannel == "stable"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "chart sync accepts stable component versions only" grep -q 'components never emit RCs' scripts/chart-sync-bump.sh
+check "chart-sync dispatch inputs arrive through the environment" grep -q 'RAW_VERSION:' .github/workflows/chart-sync.yml
+check "chart-sync accepts exact stable agent repair" grep -q 'inari-server|inari-console|inari-agent)' .github/workflows/chart-sync.yml
+check "active RC sync regenerates the complete stable lock" grep -q 'scripts/rc-candidate.sh lock' .github/workflows/chart-sync.yml
+check "chart-sync commits every chart annotation with pins and lock" grep -q 'git add charts/inari-server/Chart.yaml charts/inari-console/Chart.yaml charts/inari-platform/Chart.yaml charts/inari-platform-graphs/Chart.yaml' .github/workflows/chart-sync.yml
+check "chart-sync aborts instead of overwriting a moved main" grep -q 'main moved during chart sync' .github/workflows/chart-sync.yml
+check "chart-sync resolves before its sole commit/push step" bash -c 'refresh=$(grep -n "Refresh active RC lock" .github/workflows/chart-sync.yml | cut -d: -f1); commit=$(grep -n "Commit and push atomically" .github/workflows/chart-sync.yml | cut -d: -f1); pushes=$(grep -c "git push origin HEAD:main" .github/workflows/chart-sync.yml); [ -n "$refresh" ] && [ -n "$commit" ] && [ "$refresh" -lt "$commit" ] && [ "$pushes" -eq 1 ]'
+check "scheduled reruns recover the first candidate artifact" grep -q 'rc-candidate-${GITHUB_RUN_ID}-1' .github/workflows/e2e-candidate.yaml
+check "scheduled reruns pin the recorded bundle tag" grep -q -- '--bundle-tag "$previous_tag"' .github/workflows/e2e-candidate.yaml
+check "invalid release channels reach fail-closed resolver after supersession" grep -q 'channel=invalid' .github/workflows/release-e2e.yaml
+check "stable Release PRs classify green-RC promotion explicitly" grep -q 'promotion-receipt=rc-promotion.lock.json' .github/workflows/release-e2e.yaml
+check "completed promotion receipts permit later ordinary stable releases" grep -q 'promotion_complete=true' .github/workflows/release-e2e.yaml
+check "shared resolver receives the reviewed promotion receipt" grep -q -- '--promotion-receipt "$PROMOTION_RECEIPT"' .github/workflows/e2e-candidate.yaml
+check "stable channel preserves green lock provenance" not_in 'candidate-lock-hash.*""' scripts/rc-candidate.mjs
+check "stale Argo runs stop before candidate resolution" bash -c 'early=$(grep -n "Stop stale Argo runs before resolving" .github/workflows/e2e-candidate.yaml | cut -d: -f1); resolve=$(grep -n "Resolve and record one immutable candidate" .github/workflows/e2e-candidate.yaml | cut -d: -f1); [ -n "$early" ] && [ -n "$resolve" ] && [ "$early" -lt "$resolve" ]'
+check "resolve and exit both enrich final candidate evidence" bash -c '[ "$(grep -c "runContext.argo" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml)" -eq 2 ]'
+check "kubeproxy signature is verified by digest" grep -q 'inari-kubeproxy@\$KUBEPROXY_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "upgrade inputs are not interpolated into shell source" not_in 'upgrade-from-(server|console)-(ref|image)=\$\{\{' .github/workflows/e2e-candidate.yaml
+check "every caller grants first-attempt artifact reads" bash -c 'for f in .github/workflows/release-e2e.yaml .github/workflows/e2e-nightly.yaml .github/workflows/e2e-weekly.yaml .github/workflows/e2e-upgrade.yaml .github/workflows/e2e-candidate.yaml; do grep -q "^  actions: read" "$f" || exit 1; done'
+check "fresh-check chart hashes build package dependencies" grep -q '"dependency", "build"' scripts/rc-candidate.mjs
+check "scheduled modes skip only when the RC channel is inactive" grep -q 'RC channel inactive' .github/workflows/e2e-candidate.yaml
+check "scheduled resolution depends on the channel-state gate" grep -q 'needs: channel-state' .github/workflows/e2e-candidate.yaml
+check "final candidate-result artifact is always uploaded after resolution" grep -q 'rc-candidate-result-${{ github.run_id }}-${{ github.run_attempt }}' .github/workflows/e2e-candidate.yaml
+check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
+check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "console contract OpenAPI signature is verified by digest" grep -q 'CONTRACT_OPENAPI_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "resolver fetches unnamed Helm OCI layers by digest" grep -q '"blob", "fetch"' scripts/rc-candidate.mjs
+check "agent installs the local digest-verified chart package" grep -q 'helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
+check "candidate result waits for the optional tunnel leg" grep -q 'needs: \[channel-state, resolve, server-integration, submit, kubectl-tunnel\]' .github/workflows/e2e-candidate.yaml
+check "candidate result includes the tunnel outcome" grep -q 'tunnel=\$TUNNEL_RESULT' .github/workflows/e2e-candidate.yaml
+check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\{\{workflow\.parameters\.upgrade-from-(server|console)-ref\}\}"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "previous chart refs require stable tags or full commits" grep -q 'valid_previous_ref' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "promotion receipts revalidate the current RC PR head" grep -q 'requireCurrentRcPullRequest(receipt.rcPullRequest' scripts/rc-candidate.mjs
+check "obsolete upgrade fallback and report importer comments are removed" not_in 'resolve-previous falls back|onExit imports|report \(hard rule' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+
+if (( failures > 0 )); then
+  echo "$failures E2E RC policy check(s) failed" >&2
+  exit 1
+fi
+echo "all E2E RC policy checks passed"

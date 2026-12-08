@@ -19,7 +19,7 @@ check() { # <name> <expected> <actual>
 
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT
-mkdir -p "$sandbox/charts/inari-server" "$sandbox/charts/inari-console"
+mkdir -p "$sandbox/charts/inari-server" "$sandbox/charts/inari-console" "$sandbox/charts/inari-platform"
 
 cat > "$sandbox/charts/inari-server/Chart.yaml" <<'EOF'
 apiVersion: v2
@@ -45,7 +45,14 @@ image:
   tag: should-not-change
 EOF
 
-cd "$sandbox"
+cat > "$sandbox/charts/inari-platform/values.yaml" <<'EOF'
+agent:
+  recommended: "0.7.0"
+  image:
+    tag: should-not-change
+EOF
+
+cd "$sandbox" || exit 1
 
 # --- case 1: bump server appVersion ----------------------------------------
 out="$(bash "$script" inari-server 3.1.0)"
@@ -64,6 +71,20 @@ check "console appVersion bumped (v stripped)" "appVersion: 2.5.0" "$(grep '^app
 check "console bundle.tag bumped" "  tag: 2.5.0" "$(sed -n '/^bundle:/,/^[a-z]/p' charts/inari-console/values.yaml | grep '^  tag:')"
 check "console image.tag untouched" "  tag: should-not-change" "$(grep -A1 '^image:' charts/inari-console/values.yaml | grep 'tag:')"
 
+# --- case 4: agent updates only the stable recommendation -------------------
+out="$(bash "$script" inari-agent v0.8.0)"
+check "agent bump reports changed" "changed=true" "$(echo "$out" | tail -1)"
+check "agent recommendation bumped (v stripped)" "  recommended: \"0.8.0\"" "$(grep '^  recommended:' charts/inari-platform/values.yaml)"
+check "agent nested image tag untouched" "    tag: should-not-change" "$(grep '^    tag:' charts/inari-platform/values.yaml)"
+out="$(bash "$script" inari-agent 0.8.0)"
+check "agent no-op reports unchanged" "changed=false" "$(echo "$out" | tail -1)"
+
+# --- component RCs and every other non-stable channel are rejected ----------
+for bad in 3.2.0-rc.1 3.2.0-rc.10 3.2.0-rc.0 3.2.0-rc.01 3.2.0-rc 3.2.0-beta.1 03.2.0 edge main-abc latest; do
+  bash "$script" inari-server "$bad" 2>/dev/null
+  check "bad channel/version $bad exits 1" "1" "$?"
+done
+
 # --- case 4: unknown chart rejected -----------------------------------------
 bash "$script" inari-platform 1.0.0 2>/dev/null
 check "unknown chart exits 1" "1" "$?"
@@ -75,10 +96,10 @@ bash "$script" inari-server '3.1.0; rm -rf /' 2>/dev/null
 check "injection-ish version exits 1" "1" "$?"
 
 # --- case 6: missing Chart.yaml rejected ------------------------------------
-mkdir -p "$sandbox/empty" && cd "$sandbox/empty"
+mkdir -p "$sandbox/empty" && cd "$sandbox/empty" || exit 1
 bash "$script" inari-server 3.1.0 2>/dev/null
 check "missing Chart.yaml exits 1" "1" "$?"
-cd "$sandbox"
+cd "$sandbox" || exit 1
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
