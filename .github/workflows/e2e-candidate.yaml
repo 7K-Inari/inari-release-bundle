@@ -21,6 +21,10 @@ on:
       lock-path:
         type: string
         default: rc-candidate.lock.json
+      promotion-receipt:
+        type: string
+        default: ""
+        description: Reviewed current-green RC receipt; only valid for stable promotion
       ha:
         type: boolean
         default: true
@@ -129,6 +133,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           BUNDLE_REF: ${{ inputs.bundle-ref }}
           LOCK_PATH: ${{ inputs.lock-path }}
+          PROMOTION_RECEIPT: ${{ inputs.promotion-receipt }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
@@ -136,6 +141,10 @@ jobs:
           set -euo pipefail
           args=(resolve --channel "$CHANNEL" --lock "$LOCK_PATH" --bundle-root "$GITHUB_WORKSPACE" \
             --output candidate.json --summary candidate.md)
+          if [ -n "$PROMOTION_RECEIPT" ]; then
+            [ "$CHANNEL" = stable ] || { echo "promotion receipt requires stable channel" >&2; exit 1; }
+            args+=(--promotion-receipt "$PROMOTION_RECEIPT")
+          fi
           if [ -n "$BUNDLE_REF" ]; then
             [[ "$BUNDLE_REF" =~ ^[a-f0-9]{40}$ ]] || { echo "bundle-ref must be a full commit" >&2; exit 1; }
             args+=(--bundle-ref "$BUNDLE_REF")

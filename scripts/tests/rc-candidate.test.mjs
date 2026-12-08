@@ -22,6 +22,8 @@ const SHA = {
   scheduled: "e".repeat(40),
   older: "d".repeat(40),
   contract: "7".repeat(40),
+  main: "6".repeat(40),
+  stable: "8".repeat(40),
 };
 const digest = (char) => `sha256:${char.repeat(64)}`;
 
@@ -61,6 +63,10 @@ function makeLock() {
 
 function selectionHash(lock) {
   return `sha256:${createHash("sha256").update(canonicalJson(lock)).digest("hex")}`;
+}
+
+function textHash(text) {
+  return `sha256:${createHash("sha256").update(text).digest("hex")}`;
 }
 
 function withChartAnnotations(text, path, channel, lock, hash = selectionHash(lock)) {
@@ -162,6 +168,52 @@ function makeIo(lock = makeLock(), overrides = {}) {
     },
     async resolveBundleTag(tag) {
       return overrides.bundleTagShas?.[tag] || SHA.scheduled;
+    },
+  };
+}
+
+function makePromotionIo(candidate, result, lock, overrides = {}) {
+  const base = makeIo(lock, overrides);
+  const candidateName = `rc-candidate-${candidate.runContext.runId}-${candidate.runContext.runAttempt}`;
+  const resultName = `rc-candidate-result-${candidate.runContext.runId}-${candidate.runContext.runAttempt}`;
+  const artifacts = {
+    [candidateName]: { filename: "candidate.json", value: candidate },
+    [resultName]: { filename: "candidate-result.json", value: result },
+    ...overrides.artifacts,
+  };
+  return {
+    ...base,
+    async readWorkflowRun(runId, runAttempt) {
+      if (runId !== candidate.runContext.runId || runAttempt !== candidate.runContext.runAttempt) {
+        throw new Error("missing fake workflow run attempt");
+      }
+      return {
+        event: "pull_request",
+        conclusion: "success",
+        headSha: candidate.bundle.sourceSha,
+        workflowPath: ".github/workflows/release-e2e.yaml",
+        pullRequests: [candidate.runContext.pullRequest],
+        ...overrides.run,
+      };
+    },
+    async readRunArtifact(_runId, name, filename) {
+      const artifact = artifacts[name];
+      if (!artifact || artifact.expired || artifact.filename !== filename) throw new Error(`missing fake artifact ${name}/${filename}`);
+      const text = artifact.text || `${canonicalJson(artifact.value)}\n`;
+      return { text, sha256: textHash(text) };
+    },
+    async readPullRequest(number) {
+      if (number !== candidate.runContext.pullRequest) throw new Error("wrong fake pull request");
+      return { headSha: candidate.bundle.sourceSha, state: "open", merged: false, ...overrides.pullRequest };
+    },
+    async readMainRef() {
+      return overrides.mainRef || SHA.main;
+    },
+    async readBundle(ref, path) {
+      if (ref === (overrides.mainRef || SHA.main) && path === "rc-candidate.lock.json") {
+        return `${canonicalJson(overrides.mainLock || lock)}\n`;
+      }
+      return base.readBundle(ref, path);
     },
   };
 }
@@ -381,6 +433,121 @@ describe("candidate result evidence", () => {
       argoUid: "1234",
       s3Prefix: "e2e/1234/",
     }), /successful result/);
+  });
+});
+
+async function greenPromotion(overrides = {}) {
+  const lock = makeLock();
+  const candidate = await resolveCandidate({
+    channel: "rc",
+    lock,
+    bundleRef: SHA.bundle,
+    runContext: { runId: "42", runAttempt: "1", pullRequest: 7 },
+  }, makeIo(lock));
+  const result = candidateTools.createCandidateResult(candidate, {
+    conclusion: "success",
+    integration: "success",
+    argoName: "e2e-stack-abcd",
+    argoUid: "1234",
+    s3Prefix: "e2e/1234/",
+  });
+  return { lock, candidate, result, io: makePromotionIo(candidate, result, lock, overrides) };
+}
+
+describe("current-green RC promotion", () => {
+  it("creates a verifiable receipt from the exact successful release-e2e head", async () => {
+    assert.equal(typeof candidateTools.createPromotionReceipt, "function");
+    const { lock, candidate, io } = await greenPromotion();
+    const receipt = await candidateTools.createPromotionReceipt({
+      pullRequest: 7,
+      bundleRef: SHA.bundle,
+      lock,
+      runId: "42",
+      runAttempt: "1",
+    }, io);
+    assert.equal(receipt.schemaVersion, 1);
+    assert.equal(receipt.sourceCandidateId, candidate.candidateId);
+    assert.equal(receipt.lockHash, candidate.lockHash);
+    assert.equal(receipt.rcCharts["inari-server"].version, "1.0.0-rc.10");
+    assert.equal(receipt.rcCharts["inari-server"].stableVersion, "1.0.0");
+    assert.equal(receipt.run.candidateArtifact.sha256, textHash(`${canonicalJson(candidate)}\n`));
+    assert.match(receipt.receiptHash, /^sha256:[a-f0-9]{64}$/);
+    const verified = await candidateTools.verifyPromotionReceipt(receipt, io);
+    assert.equal(verified.candidate.candidateId, candidate.candidateId);
+  });
+
+  it("rejects unrelated, failed, wrong-head, and expired green evidence", async () => {
+    for (const overrides of [
+      { run: { event: "workflow_dispatch" } },
+      { run: { conclusion: "failure" } },
+      { run: { workflowPath: ".github/workflows/e2e-nightly.yaml" } },
+      { run: { headSha: SHA.older } },
+      { pullRequest: { headSha: SHA.older } },
+      { artifacts: { "rc-candidate-result-42-1": { filename: "candidate-result.json", expired: true } } },
+    ]) {
+      const { lock, io } = await greenPromotion(overrides);
+      await assert.rejects(candidateTools.createPromotionReceipt({
+        pullRequest: 7,
+        bundleRef: SHA.bundle,
+        lock,
+        runId: "42",
+        runAttempt: "1",
+      }, io));
+    }
+  });
+
+  it("invalidates a receipt when the main component lock or functional chart content changes", async () => {
+    const changedLock = makeLock();
+    changedLock.server.version = "4.2.1";
+    for (const overrides of [
+      { mainLock: changedLock },
+      { contentDigestByPath: { "charts/inari-server": digest("9") } },
+    ]) {
+      const { lock, io } = await greenPromotion();
+      const receipt = await candidateTools.createPromotionReceipt({
+        pullRequest: 7, bundleRef: SHA.bundle, lock, runId: "42", runAttempt: "1",
+      }, io);
+      await assert.rejects(
+        candidateTools.verifyPromotionReceipt(receipt, makePromotionIo(
+          (await greenPromotion()).candidate,
+          (await greenPromotion()).result,
+          lock,
+          overrides,
+        )),
+        /current|content|lock/i,
+      );
+    }
+  });
+
+  it("resolves stable promotion from the same lock and only strips RC suffixes", async () => {
+    const { lock, io } = await greenPromotion();
+    const receipt = await candidateTools.createPromotionReceipt({
+      pullRequest: 7, bundleRef: SHA.bundle, lock, runId: "42", runAttempt: "1",
+    }, io);
+    const stableIo = makePromotionIo(
+      (await greenPromotion()).candidate,
+      (await greenPromotion()).result,
+      lock,
+      { channel: "stable", files: bundleFiles("stable") },
+    );
+    const promoted = await resolveCandidate({
+      channel: "stable",
+      bundleRef: SHA.stable,
+      lock,
+      promotionReceipt: receipt,
+    }, stableIo);
+    assert.equal(promoted.channel, "stable");
+    assert.equal(promoted.lockHash, receipt.lockHash);
+    assert.equal(promoted.promotedFrom.candidateId, receipt.sourceCandidateId);
+    assert.equal(promoted.promotedFrom.receiptHash, receipt.receiptHash);
+
+    const badFiles = bundleFiles("stable");
+    badFiles["charts/inari-server/Chart.yaml"] = chart("1.0.1", "4.2.0");
+    await assert.rejects(resolveCandidate({
+      channel: "stable", bundleRef: SHA.stable, lock, promotionReceipt: receipt,
+    }, makePromotionIo((await greenPromotion()).candidate, (await greenPromotion()).result, lock, {
+      channel: "stable", files: badFiles,
+    })), /stable base|suffix|promotion/i);
   });
 });
 

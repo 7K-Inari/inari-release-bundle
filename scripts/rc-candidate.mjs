@@ -137,8 +137,8 @@ async function readBundle(io, ref, channel) {
     }
     // Older stable tags predate the annotation and remain repairable. RCs must
     // carry explicit channel metadata; no RC default is inferred.
-    const releaseChannel = optionalSectionScalar(text, "annotations", "inari.io/release-channel", chartPath)
-      || (channel === "stable" ? "stable" : "<missing>");
+    const channelAnnotation = optionalSectionScalar(text, "annotations", "inari.io/release-channel", chartPath);
+    const releaseChannel = channelAnnotation || (channel === "stable" ? "stable" : "<missing>");
     if (releaseChannel !== channel) {
       throw new Error(`${chartPath}: release-channel ${releaseChannel} does not match ${channel}`);
     }
@@ -146,6 +146,7 @@ async function readBundle(io, ref, channel) {
       version,
       appVersion: scalar(text, "appVersion", chartPath),
       releaseChannel,
+      releaseChannelExplicit: channelAnnotation !== null,
       candidateLockHash: optionalSectionScalar(text, "annotations", "inari.io/candidate-lock-hash", chartPath),
     };
   }
@@ -363,6 +364,142 @@ function componentEvidence(selection, releases) {
   };
 }
 
+function assertCandidateIdentity(candidate) {
+  if (!candidate || candidate.channel !== "rc" || candidate.componentChannel !== "stable" || candidate.resolverVersion !== 3) {
+    throw new Error("green evidence is not a resolver-v3 RC candidate with stable components");
+  }
+  const identity = { ...candidate };
+  delete identity.candidateId;
+  delete identity.runContext;
+  if (sha256(canonicalJson(identity)) !== candidate.candidateId) {
+    throw new Error("candidate artifact identity hash does not match its immutable contents");
+  }
+}
+
+async function loadGreenEvidence(input, expectedLockHash, io) {
+  const runId = String(input.runId);
+  const runAttempt = String(input.runAttempt);
+  const run = await io.readWorkflowRun(runId, runAttempt);
+  if (run.event !== "pull_request" || run.conclusion !== "success" || run.workflowPath !== ".github/workflows/release-e2e.yaml") {
+    throw new Error("promotion source must be a successful pull_request release-e2e run");
+  }
+  if (run.headSha !== input.bundleRef || !run.pullRequests.includes(input.pullRequest)) {
+    throw new Error("promotion source run does not match the RC head and pull request");
+  }
+  const candidateArtifactName = `rc-candidate-${runId}-${runAttempt}`;
+  const resultArtifactName = `rc-candidate-result-${runId}-${runAttempt}`;
+  const candidateArtifact = await io.readRunArtifact(runId, candidateArtifactName, "candidate.json");
+  const resultArtifact = await io.readRunArtifact(runId, resultArtifactName, "candidate-result.json");
+  const candidate = JSON.parse(candidateArtifact.text);
+  const result = JSON.parse(resultArtifact.text);
+  assertCandidateIdentity(candidate);
+  if (candidate.bundle.sourceSha !== input.bundleRef || candidate.lockHash !== expectedLockHash) {
+    throw new Error("candidate artifact head or lock does not match the promotion request");
+  }
+  if (String(candidate.runContext?.runId) !== runId
+    || String(candidate.runContext?.runAttempt) !== runAttempt
+    || candidate.runContext?.pullRequest !== input.pullRequest) {
+    throw new Error("candidate artifact run or pull request identity is mismatched");
+  }
+  if (result.schemaVersion !== 1 || result.conclusion !== "success" || result.integration !== "success"
+    || result.candidateId !== candidate.candidateId || result.lockHash !== candidate.lockHash
+    || result.headSha !== candidate.bundle.sourceSha || String(result.runId) !== runId
+    || String(result.runAttempt) !== runAttempt || result.pullRequest !== input.pullRequest) {
+    throw new Error("candidate result is not a successful exact-head release gate");
+  }
+  if (!result.argo?.name || !SHA.test(result.argo.uid) && !/^[A-Za-z0-9-]+$/.test(result.argo.uid || "")
+    || result.argo.s3Prefix !== `e2e/${result.argo.uid}/`) {
+    throw new Error("candidate result has missing or inconsistent Argo/S3 evidence");
+  }
+  return {
+    run,
+    candidate,
+    result,
+    candidateArtifact: { name: candidateArtifactName, sha256: candidateArtifact.sha256 },
+    resultArtifact: { name: resultArtifactName, sha256: resultArtifact.sha256 },
+  };
+}
+
+async function requireCurrentMain(candidate, io) {
+  const mainRef = await io.readMainRef();
+  if (!SHA.test(mainRef)) throw new Error("current main did not resolve to a full commit");
+  const mainLock = JSON.parse(await io.readBundle(mainRef, "rc-candidate.lock.json"));
+  if (sha256(canonicalJson(mainLock)) !== candidate.lockHash) {
+    throw new Error("current main component lock differs from the green RC");
+  }
+  for (const path of CHART_PATHS) {
+    const name = basename(path);
+    const digest = await io.packageNormalizedChart(mainRef, path);
+    if (digest !== candidate.bundle.charts[name]?.contentDigest) {
+      throw new Error(`current main functional chart content differs for ${name}`);
+    }
+  }
+}
+
+async function buildPromotionReceipt(input, expectedLockHash, io) {
+  const green = await loadGreenEvidence(input, expectedLockHash, io);
+  await requireCurrentMain(green.candidate, io);
+  const charts = {};
+  for (const path of CHART_PATHS) {
+    const name = basename(path);
+    const chart = green.candidate.bundle.charts[name];
+    const match = chart?.version?.match(RC);
+    if (!match) throw new Error(`green RC chart ${name} has invalid version ${chart?.version}`);
+    charts[name] = {
+      version: chart.version,
+      stableVersion: `${match[1]}.${match[2]}.${match[3]}`,
+      contentDigest: chart.contentDigest,
+      ...(chart.chartDigest ? { chartDigest: chart.chartDigest } : {}),
+    };
+  }
+  const receipt = {
+    schemaVersion: 1,
+    sourceCandidateId: green.candidate.candidateId,
+    lockHash: green.candidate.lockHash,
+    rcPullRequest: input.pullRequest,
+    rcHeadSha: input.bundleRef,
+    run: {
+      id: String(input.runId),
+      attempt: String(input.runAttempt),
+      candidateArtifact: green.candidateArtifact,
+      resultArtifact: green.resultArtifact,
+    },
+    rcCharts: charts,
+    argo: green.result.argo,
+    ...(green.candidate.bundle.sourceTag ? { sourceTag: green.candidate.bundle.sourceTag } : {}),
+  };
+  return { receipt: { ...receipt, receiptHash: sha256(canonicalJson(receipt)) }, green };
+}
+
+export async function createPromotionReceipt(input, io) {
+  validateLock(input.lock);
+  if (!Number.isInteger(input.pullRequest) || input.pullRequest < 1) throw new Error("promotion requires a pull request number");
+  if (!SHA.test(input.bundleRef)) throw new Error("promotion requires the full RC head commit");
+  const lockHash = sha256(canonicalJson(input.lock));
+  const pullRequest = await io.readPullRequest(input.pullRequest);
+  if (pullRequest.headSha !== input.bundleRef) {
+    throw new Error(`RC pull request head ${pullRequest.headSha} is not green candidate ${input.bundleRef}`);
+  }
+  const { receipt } = await buildPromotionReceipt(input, lockHash, io);
+  return receipt;
+}
+
+export async function verifyPromotionReceipt(receipt, io) {
+  if (receipt?.schemaVersion !== 1 || !DIGEST.test(receipt.receiptHash || "")) {
+    throw new Error("invalid promotion receipt schema or hash");
+  }
+  const { receipt: expected, green } = await buildPromotionReceipt({
+    pullRequest: receipt.rcPullRequest,
+    bundleRef: receipt.rcHeadSha,
+    runId: receipt.run?.id,
+    runAttempt: receipt.run?.attempt,
+  }, receipt.lockHash, io);
+  if (canonicalJson(receipt) !== canonicalJson(expected)) {
+    throw new Error("promotion receipt does not match the verified green evidence and current main");
+  }
+  return green;
+}
+
 export async function resolveCandidate(input, io) {
   const channel = input.channel;
   if (!["rc", "stable"].includes(channel)) throw new Error("channel must be rc or stable");
@@ -371,6 +508,10 @@ export async function resolveCandidate(input, io) {
   let bundleRef = input.bundleRef;
   let sourceTag = null;
   let bundle;
+  const promotion = channel === "stable" && input.promotionReceipt !== undefined;
+  if (channel === "rc" && input.promotionReceipt !== undefined) {
+    throw new Error("RC resolution cannot carry a stable promotion receipt");
+  }
 
   if (channel === "rc") {
     selection = validateLock(input.lock);
@@ -399,18 +540,37 @@ export async function resolveCandidate(input, io) {
     if (!bundleRef || !SHA.test(bundleRef)) throw new Error("stable mode requires an explicit bundleRef full commit");
     if (input.bundleTag) throw new Error("stable mode does not accept an RC bundleTag");
     bundle = await readBundle(io, bundleRef, channel);
-    selection = await selectionFromVersions({
-      server: bundle.charts["inari-server"].appVersion,
-      agent: bundle.agentRecommended,
-      console: bundle.charts["inari-console"].appVersion,
-    }, io);
-    lockHash = sha256(canonicalJson(selection));
+    if (promotion) {
+      selection = validateLock(input.lock);
+      lockHash = sha256(canonicalJson(selection));
+      if (lockHash !== input.promotionReceipt.lockHash) {
+        throw new Error("stable promotion lock does not match the green RC receipt");
+      }
+      await verifyPromotionReceipt(input.promotionReceipt, io);
+    } else {
+      selection = await selectionFromVersions({
+        server: bundle.charts["inari-server"].appVersion,
+        agent: bundle.agentRecommended,
+        console: bundle.charts["inari-console"].appVersion,
+      }, io);
+      lockHash = sha256(canonicalJson(selection));
+    }
   }
 
   if (channel === "rc") {
     for (const [name, chart] of Object.entries(bundle.charts)) {
       if (chart.candidateLockHash !== lockHash) {
         throw new Error(`${name} candidate-lock-hash ${chart.candidateLockHash || "<missing>"} does not match reviewed lock ${lockHash}`);
+      }
+    }
+  } else if (promotion) {
+    for (const [name, chart] of Object.entries(bundle.charts)) {
+      const expected = input.promotionReceipt.rcCharts[name];
+      if (!chart.releaseChannelExplicit || chart.candidateLockHash !== lockHash) {
+        throw new Error(`${name} stable promotion must preserve explicit channel and reviewed lock provenance`);
+      }
+      if (!expected || chart.version !== expected.stableVersion) {
+        throw new Error(`${name} stable base ${chart.version} is not exact RC suffix removal from ${expected?.stableVersion}`);
       }
     }
   }
@@ -433,6 +593,9 @@ export async function resolveCandidate(input, io) {
       bundle.charts[name].packageDigest = await io.packageChart(bundleRef, path);
     }
     bundle.charts[name].contentDigest = await io.packageNormalizedChart(bundleRef, path);
+    if (promotion && bundle.charts[name].contentDigest !== input.promotionReceipt.rcCharts[name].contentDigest) {
+      throw new Error(`${name} functional chart content differs from the green RC promotion receipt`);
+    }
   }
 
   const evidence = componentEvidence(selection, releases);
@@ -442,6 +605,12 @@ export async function resolveCandidate(input, io) {
     channel,
     componentChannel: "stable",
     lockHash,
+    ...(promotion ? {
+      promotedFrom: {
+        candidateId: input.promotionReceipt.sourceCandidateId,
+        receiptHash: input.promotionReceipt.receiptHash,
+      },
+    } : {}),
     runContext: input.runContext || {},
     bundle: {
       sourceSha: bundleRef,
@@ -641,6 +810,44 @@ function makeIo(bundleRoot) {
     async resolveBundleTag(tag) {
       return run("git", ["-C", bundleRoot, "rev-parse", `${tag}^{commit}`]);
     },
+    async currentRef() {
+      return run("git", ["-C", bundleRoot, "rev-parse", "HEAD"]);
+    },
+    async readWorkflowRun(runId, runAttempt) {
+      const repository = process.env.GITHUB_REPOSITORY;
+      if (!/^[^/]+\/[^/]+$/.test(repository || "")) throw new Error("GITHUB_REPOSITORY is required for promotion evidence");
+      const workflowRun = JSON.parse(await run("gh", ["api", `repos/${repository}/actions/runs/${runId}`]));
+      return {
+        event: workflowRun.event,
+        conclusion: workflowRun.conclusion,
+        headSha: workflowRun.head_sha,
+        workflowPath: workflowRun.path,
+        pullRequests: (workflowRun.pull_requests || []).map((pr) => pr.number),
+        runAttempt,
+      };
+    },
+    async readRunArtifact(runId, name, filename) {
+      const repository = process.env.GITHUB_REPOSITORY;
+      if (!/^[^/]+\/[^/]+$/.test(repository || "")) throw new Error("GITHUB_REPOSITORY is required for promotion evidence");
+      const directory = await mkdtemp(join(tmpdir(), "inari-rc-evidence-"));
+      try {
+        await run("gh", ["run", "download", runId, "--repo", repository, "--name", name, "--dir", directory]);
+        const bytes = await readFile(join(directory, filename));
+        return { text: bytes.toString("utf8"), sha256: sha256(bytes) };
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+    async readPullRequest(number) {
+      const repository = process.env.GITHUB_REPOSITORY;
+      if (!/^[^/]+\/[^/]+$/.test(repository || "")) throw new Error("GITHUB_REPOSITORY is required for promotion evidence");
+      const pr = JSON.parse(await run("gh", ["api", `repos/${repository}/pulls/${number}`]));
+      return { headSha: pr.head.sha, state: pr.state, merged: Boolean(pr.merged_at) };
+    },
+    async readMainRef() {
+      await run("git", ["-C", bundleRoot, "fetch", "origin", "main"]);
+      return run("git", ["-C", bundleRoot, "rev-parse", "origin/main"]);
+    },
   };
 }
 
@@ -715,19 +922,45 @@ async function main() {
   if (command === "channel") {
     const channel = args.channel || args._[0];
     if (!["rc", "stable"].includes(channel)) throw new Error("channel requires --channel rc or --channel stable");
-    await updateChartAnnotations(bundleRoot, {
-      "inari.io/release-channel": channel,
-      ...(channel === "stable" ? { "inari.io/candidate-lock-hash": "" } : {}),
-    });
+    await updateChartAnnotations(bundleRoot, { "inari.io/release-channel": channel });
+    if (channel === "rc") {
+      // A new RC window starts a new provenance chain. Stable promotion keeps
+      // both the component lock and its completed receipt as release evidence.
+      await rm(join(bundleRoot, "rc-promotion.lock.json"), { force: true });
+    }
     console.log(`set bundle chart release-channel annotations to ${channel}; release-please owns all versions`);
     return;
   }
-  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|resolve} [options]");
+  if (command === "promote") {
+    const lock = JSON.parse(await readFile(args.lock || "rc-candidate.lock.json", "utf8"));
+    const bundleRef = args["bundle-ref"] || await io.currentRef();
+    const pullRequest = Number(args.pr || process.env.GITHUB_PR_NUMBER);
+    const receipt = await createPromotionReceipt({
+      lock,
+      bundleRef,
+      pullRequest,
+      runId: args["run-id"],
+      runAttempt: args["run-attempt"] || "1",
+    }, io);
+    const output = args.output || "rc-promotion.lock.json";
+    await writeFile(output, `${canonicalJson(receipt)}\n`);
+    console.log(`wrote current-green RC promotion receipt to ${output}`);
+    console.log(`source-candidate-id=${receipt.sourceCandidateId}`);
+    console.log(`receipt-hash=${receipt.receiptHash}`);
+    return;
+  }
+  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|promote|resolve} [options]");
   const channel = args.channel || "rc";
-  const lock = channel === "rc" ? JSON.parse(await readFile(args.lock || "rc-candidate.lock.json", "utf8")) : undefined;
+  const promotionReceipt = args["promotion-receipt"]
+    ? JSON.parse(await readFile(args["promotion-receipt"], "utf8"))
+    : undefined;
+  const lock = channel === "rc" || promotionReceipt
+    ? JSON.parse(await readFile(args.lock || "rc-candidate.lock.json", "utf8"))
+    : undefined;
   const candidate = await resolveCandidate({
     channel,
     lock,
+    promotionReceipt,
     bundleRef: args["bundle-ref"],
     bundleTag: args["bundle-tag"],
     runContext: {

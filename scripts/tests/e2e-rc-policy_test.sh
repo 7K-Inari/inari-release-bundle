@@ -58,6 +58,10 @@ check "chart-sync resolves before its sole commit/push step" bash -c 'refresh=$(
 check "scheduled reruns recover the first candidate artifact" grep -q 'rc-candidate-${GITHUB_RUN_ID}-1' .github/workflows/e2e-candidate.yaml
 check "scheduled reruns pin the recorded bundle tag" grep -q -- '--bundle-tag "$previous_tag"' .github/workflows/e2e-candidate.yaml
 check "invalid release channels reach fail-closed resolver after supersession" grep -q 'channel=invalid' .github/workflows/release-e2e.yaml
+check "stable Release PRs classify green-RC promotion explicitly" grep -q 'promotion-receipt=rc-promotion.lock.json' .github/workflows/release-e2e.yaml
+check "completed promotion receipts permit later ordinary stable releases" grep -q 'promotion_complete=true' .github/workflows/release-e2e.yaml
+check "shared resolver receives the reviewed promotion receipt" grep -q -- '--promotion-receipt "$PROMOTION_RECEIPT"' .github/workflows/e2e-candidate.yaml
+check "stable channel preserves green lock provenance" not_in 'candidate-lock-hash.*""' scripts/rc-candidate.mjs
 check "stale Argo runs stop before candidate resolution" bash -c 'early=$(grep -n "Stop stale Argo runs before resolving" .github/workflows/e2e-candidate.yaml | cut -d: -f1); resolve=$(grep -n "Resolve and record one immutable candidate" .github/workflows/e2e-candidate.yaml | cut -d: -f1); [ -n "$early" ] && [ -n "$resolve" ] && [ "$early" -lt "$resolve" ]'
 check "resolve and exit both enrich final candidate evidence" bash -c '[ "$(grep -c "runContext.argo" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml)" -eq 2 ]'
 check "kubeproxy signature is verified by digest" grep -q 'inari-kubeproxy@\$KUBEPROXY_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
