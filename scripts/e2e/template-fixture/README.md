@@ -38,6 +38,22 @@ summary to make both packages public before pointing E2E at them. The workflow
 reports their visibility explicitly. Consumers must pin the emitted index
 **digest**, not its tag.
 
+## Runtime consumers
+
+- `scripts/e2e/stack/testdata/trusted-sources-e2e.yaml` is the local/kind source
+  file. `installServer` turns it into a ConfigMap only for HA runs.
+- `gitops/e2e/env-extras/trusted-sources.yaml` carries the same data for Argo;
+  `TestTrustedSourceConfigMapParity` prevents drift between the two.
+- Both paths mount the file at `/etc/inari/sources.yaml` and use the pinned
+  distroless image's world-writable `/var/tmp` for a per-pod ephemeral cache.
+  No root-owned cache volume is needed.
+- The API probe uses canonical template ID `e2e/go-service` and waits for its
+  asynchronous source sync before the HA pod-kill assertion.
+
+When refreshing the fixture, update the pinned index digest, the ConfigMap's
+`inari.io/fixture-index-digest` annotation, and the source provenance together.
+Argo env-prep waits for that annotation so it cannot mount a stale ConfigMap.
+
 ## Local publisher test
 
 ```sh

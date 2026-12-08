@@ -42,6 +42,10 @@ check "old upgrade CronWorkflow removed" test ! -e gitops/e2e/argo-workflows/cro
 check "console provisioner has no edge fallback" not_in 'envOr\("CONSOLE_BUNDLE_TAG", "edge"\)' scripts/e2e/stack/suite/provision.go
 check "Argo omits the removed scaffold directory variable" not_in 'INARI_SCAFFOLD_TEMPLATE_DIR' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "local provisioner omits the removed scaffold directory variable" not_in 'INARI_SCAFFOLD_TEMPLATE_DIR' scripts/e2e/stack/suite/provision.go
+check "HA Argo config uses the trusted-source file and writable cache" bash -c 'grep -q 'INARI_TRUSTED_SOURCES_FILE' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml && grep -q 'INARI_SCAFFOLD_TEMPLATE_CACHE_DIR' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml'
+check "HA local config uses the trusted-source file and writable cache" bash -c 'grep -q 'INARI_TRUSTED_SOURCES_FILE' scripts/e2e/stack/suite/provision.go && grep -q 'INARI_SCAFFOLD_TEMPLATE_CACHE_DIR' scripts/e2e/stack/suite/provision.go'
+check "HA scaffold run uses the canonical source-qualified route" grep -q 'templates/e2e/go-service/runs' scripts/e2e/stack/internal/inariapi/inariapi.go
+check "E2E template index is digest-pinned" grep -Eq 'indexRef: ghcr.io/7k-inari/e2e-templates/index@sha256:[a-f0-9]{64}' scripts/e2e/stack/testdata/trusted-sources-e2e.yaml
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
 check "tunnel accepts immutable source images" grep -q 'KUBEPROXY_SOURCE_IMAGE' scripts/e2e/kubectl/kubectl-tunnel.sh
