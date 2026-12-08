@@ -65,6 +65,7 @@ check "runner can disrupt agent pods" runner_agent_rbac 'resources: ["pods"]'
 check "runner can patch agent deployment" runner_agent_rbac 'resources: ["deployments"]'
 check "runner can scale agent deployment" runner_agent_rbac 'resources: ["deployments/scale"]'
 check "runner can read agent leases" runner_agent_rbac 'resources: ["leases"]'
+check "HA traffic sampler wait covers HTTP latency" grep -Fq '10*time.Minute, 3*time.Second' scripts/e2e/stack/suite/disruption.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
