@@ -288,6 +288,11 @@ func HAAgentLeaderFailover(t TB, e *Env) {
 	t.Logf("HA(d3): failover %s (kill -> new leader), new leader: %s",
 		failover.Round(time.Second), newLeader)
 	require.NoError(t, kube.Scale(e.AgentNamespace, "deployment/inari-agent", 1, "180s"))
+	// Leave the chart's declarative arguments behind so the next immutable
+	// agent-ensure does not inherit our test-only field ownership.
+	_, err = kube.Kubectl("-n", e.AgentNamespace, "patch", "deployment", "inari-agent",
+		"--type=merge", "-p", `{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--health-probe-bind-address=:8081","--metrics-bind-address=:8080"]}]}}}}`)
+	require.NoError(t, err, "HA(d3): restoring agent chart arguments")
 }
 
 // --- HA(a): delete one server pod mid-run -----------------------------------
