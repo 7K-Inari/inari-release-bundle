@@ -45,8 +45,9 @@ for (const path of configPaths) {
   assert.ok(packages.length > 0, `${path}: no packages configured`);
   for (const pkg of packages) {
     assert.equal(pkg.versioning ?? config.versioning, "prerelease", `${path}: prerelease strategy missing`);
-    assert.equal(pkg.prerelease ?? config.prerelease, false, `${path}: stable default changed`);
+    assert.equal(typeof (pkg.prerelease ?? config.prerelease), "boolean", `${path}: release channel must be explicitly boolean`);
+    assert.equal(pkg.prerelease, undefined, `${path}: package-level channel overrides are not allowed`);
     assert.equal(pkg["prerelease-type"], "rc.1", `${path}: every package needs prerelease-type rc.1`);
   }
-  console.log(`schema valid with stable RC defaults: ${path}`);
+  console.log(`schema valid with ${config.prerelease ? "RC" : "stable"} defaults: ${path}`);
 }

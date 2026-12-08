@@ -20,5 +20,5 @@ maintainers:
     url: https://github.com/7K-Inari
 
 annotations:
-  inari.io/release-channel: "stable"
-  inari.io/candidate-lock-hash: ""
+  inari.io/release-channel: "rc"
+  inari.io/candidate-lock-hash: "sha256:b3be7a1b1cecce8a80b477d6a787e6ebdaf7ef719cfb4f3ed74d5a5e90f0786d"
