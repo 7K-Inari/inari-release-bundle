@@ -288,6 +288,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err := kc.EnsureOrganizationPlanLimits(at, orgKCID); err != nil {
+		return fmt.Errorf("ensuring OSS plan limits on the Keycloak organization: %w", err)
+	}
 
 	// --- C: personas (KC users + org join) --------------------------------
 	userIDs := map[string]string{}

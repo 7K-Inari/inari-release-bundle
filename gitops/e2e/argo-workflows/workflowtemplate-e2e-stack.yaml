@@ -1440,10 +1440,23 @@ spec:
             -H "Accept: application/vnd.oci.image.manifest.v1+json" \
             "https://ghcr.io/v2/7k-inari/charts/inari-agent/manifests/$AGENT_CHART_DIGEST")
           layer_digest=$(printf %s "$manifest" | jq -er '.layers | select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))')
-          curl -sfL -H "Authorization: Bearer $token" \
-            "https://ghcr.io/v2/7k-inari/charts/inari-agent/blobs/$layer_digest" \
-            -o /tmp/inari-agent-chart.tgz
-          echo "$layer_digest  /tmp/inari-agent-chart.tgz" | sha256sum -c -
+          # The manifest already selected the immutable layer. Retry both the
+          # download and its digest check because a truncated/corrupted response
+          # is not a reason to fall back to a mutable tag.
+          download_ok=false
+          for attempt in 1 2 3 4; do
+            rm -f /tmp/inari-agent-chart.tgz
+            if curl -sfL -H "Authorization: Bearer $token" \
+              "https://ghcr.io/v2/7k-inari/charts/inari-agent/blobs/$layer_digest" \
+              -o /tmp/inari-agent-chart.tgz \
+              && echo "$layer_digest  /tmp/inari-agent-chart.tgz" | sha256sum -c -; then
+              download_ok=true
+              break
+            fi
+            echo "agent chart blob attempt $attempt failed digest verification" >&2
+            [ "$attempt" -eq 4 ] || sleep 2
+          done
+          [ "$download_ok" = true ] || { echo "could not fetch the immutable agent chart layer $layer_digest" >&2; exit 1; }
           helm show chart /tmp/inari-agent-chart.tgz > /tmp/inari-agent-Chart.yaml
           package_version=$(awk '/^version:/ {print $2; exit}' /tmp/inari-agent-Chart.yaml)
           package_app_version=$(awk '/^appVersion:/ {print $2; exit}' /tmp/inari-agent-Chart.yaml)
@@ -1873,7 +1886,7 @@ spec:
               secretKeyRef: {name: inari-e2e-personas, key: dev-admin-password}
         source: |
           set -eu
-          mkdir -p /srv/e2e /artifacts/out
+          mkdir -p /srv/dist /srv/e2e /artifacts/out
           cp /work/scripts/e2e/api/api_schema_e2e_test.go /srv/e2e/
           cd /srv
           go run ./cmd/export-openapi dist/openapi.yaml
