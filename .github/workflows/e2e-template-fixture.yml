@@ -1,0 +1,99 @@
+name: e2e-template-fixture
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_sha:
+        description: Full inari-server commit containing the go-service fixture
+        required: true
+        type: string
+      server_tag:
+        description: Stable inari-server tag (vX.Y.Z) pointing at server_sha
+        required: true
+        type: string
+      fixture_version:
+        description: Immutable fixture version (<template-version>-e2e.N)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out exact server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: 7K-Inari/inari-server
+          ref: ${{ inputs.server_sha }}
+          path: server
+      - name: Verify stable source identity
+        working-directory: server
+        env:
+          SERVER_SHA: ${{ inputs.server_sha }}
+          SERVER_TAG: ${{ inputs.server_tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SERVER_SHA"
+          git fetch --no-tags origin "refs/tags/$SERVER_TAG:refs/tags/$SERVER_TAG"
+          test "$(git rev-list -n 1 "$SERVER_TAG")" = "$SERVER_SHA"
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish immutable development fixture
+        id: publish
+        env:
+          SERVER_ROOT: ${{ github.workspace }}/server
+          SERVER_SHA: ${{ inputs.server_sha }}
+          SERVER_TAG: ${{ inputs.server_tag }}
+          FIXTURE_VERSION: ${{ inputs.fixture_version }}
+          PUBLISHER_SHA: ${{ github.sha }}
+          PUBLISHER_RUN_ID: ${{ github.run_id }}
+          PUBLISHER_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PUBLISHER_RUN_URI: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PUBLISHER_JOB_ID: ${{ github.job }}
+        run: bash scripts/e2e/template-fixture/publish.sh
+      - name: Record fixture evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6
+        with:
+          name: e2e-template-fixture-${{ inputs.fixture_version }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/inari-e2e-template-fixture/fixture.json
+            ${{ runner.temp }}/inari-e2e-template-fixture/templates.yaml
+          if-no-files-found: error
+      - name: Check package visibility
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for package in e2e-templates/go-service e2e-templates/index; do
+            encoded=${package//\//%2F}
+            visibility=$(gh api "/orgs/7K-Inari/packages/container/$encoded" --jq .visibility)
+            echo "$package visibility=$visibility" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$visibility" != public ]; then
+              echo "::warning::$package is $visibility; make this public test fixture readable before configuring the server"
+            fi
+          done
+      - name: Record immutable refs
+        env:
+          INDEX_REF: ${{ steps.publish.outputs.index-ref }}
+          TEMPLATE_REF: ${{ steps.publish.outputs.template-ref }}
+        run: |
+          {
+            echo '### Immutable development-only E2E template fixture'
+            echo
+            echo "- Index: \`$INDEX_REF\`"
+            echo "- Template: \`$TEMPLATE_REF\`"
+            echo '- Existing fixture tags are never overwritten; increment e2e.N for changed content.'
+          } >> "$GITHUB_STEP_SUMMARY"
