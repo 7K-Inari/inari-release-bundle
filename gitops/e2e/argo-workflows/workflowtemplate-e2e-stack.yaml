@@ -1478,7 +1478,9 @@ spec:
           # HA(d3) enables --leader-elect directly on the existing Deployment.
           # Restore the chart's declarative args before Helm so that test-only
           # field ownership cannot conflict with the immutable chart package.
-          kubectl -n inari-e2e-agent patch deployment inari-agent --type=merge \
+          # Strategic merge retains the image and other manager fields; a JSON
+          # merge patch would replace the whole containers list.
+          kubectl -n inari-e2e-agent patch deployment inari-agent --type=strategic \
             -p '{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--health-probe-bind-address=:8081","--metrics-bind-address=:8080"]}]}}}}'
 
           # controlPlane: in-cluster h2c — the live agent precedent (the istio
