@@ -46,6 +46,12 @@ export function canonicalJson(value) {
   return JSON.stringify(sorted(value));
 }
 
+// Temporary git clones can still have settling filesystem entries during
+// cleanup. Keep the retry policy in one testable seam.
+export async function removeTempTree(path, remove = rm) {
+  await remove(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
 function sha256(value) {
   return `sha256:${createHash("sha256").update(value).digest("hex")}`;
 }
@@ -771,7 +777,7 @@ function makeIo(bundleRoot) {
       });
       return `sha256:${hash.digest("hex")}`;
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await removeTempTree(directory);
     }
   };
   return {
@@ -802,7 +808,7 @@ function makeIo(bundleRoot) {
         const text = await run("git", ["-C", directory, "show", `${sha}:package.json`]);
         return JSON.parse(text);
       } finally {
-        await rm(directory, { recursive: true, force: true });
+        await removeTempTree(directory);
       }
     },
     async verifyConsoleContract(consoleSelection) {
@@ -828,7 +834,7 @@ function makeIo(bundleRoot) {
           env: { ...process.env, DRIFT_SPEC_FILE: spec },
         });
       } finally {
-        await rm(directory, { recursive: true, force: true });
+        await removeTempTree(directory);
       }
     },
     async readAgentChart(ref) {
@@ -850,7 +856,7 @@ function makeIo(bundleRoot) {
           appVersion: scalar(text, "appVersion", ref),
         };
       } finally {
-        await rm(directory, { recursive: true, force: true });
+        await removeTempTree(directory);
       }
     },
     async packageChart(ref, path) {
@@ -891,7 +897,7 @@ function makeIo(bundleRoot) {
         const bytes = await readFile(join(directory, filename));
         return { text: bytes.toString("utf8"), sha256: sha256(bytes) };
       } finally {
-        await rm(directory, { recursive: true, force: true });
+        await removeTempTree(directory);
       }
     },
     async readPullRequest(number) {

@@ -9,6 +9,7 @@ import * as candidateTools from "../rc-candidate.mjs";
 import {
   candidateMarkdown,
   canonicalJson,
+  removeTempTree,
   resolveCandidate,
   updateChartAnnotations,
   validateVersion,
@@ -713,5 +714,19 @@ describe("scheduled and stable selection", () => {
 
   it("does not allow scheduled stable fallback", async () => {
     await assert.rejects(resolveCandidate({ channel: "stable" }, makeIo(makeLock(), { channel: "stable" })), /explicit bundleRef/);
+  });
+});
+
+describe("temporary checkout cleanup", () => {
+  it("enables bounded retries for transient ENOTEMPTY cleanup failures", async () => {
+    let captured;
+    await removeTempTree("/tmp/candidate-cleanup-test", async (path, options) => {
+      captured = { path, options };
+    });
+    assert.equal(captured.path, "/tmp/candidate-cleanup-test");
+    assert.equal(captured.options.recursive, true);
+    assert.equal(captured.options.force, true);
+    assert.equal(captured.options.maxRetries, 5);
+    assert.equal(captured.options.retryDelay, 100);
   });
 });
