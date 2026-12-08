@@ -988,6 +988,32 @@ spec:
             echo "$rec" > "$GEN_DIR/$app"
           }
 
+          # A spec patch is not enough when Argo still considers the app
+          # Synced from an earlier failed operation (observed with a stale
+          # Deployment after the 2026-12-08 RC env repair). Request an explicit
+          # sync after every patch, and also when the previous operation failed
+          # even if this run's values are unchanged. An already-running
+          # operation is sufficient only when this run did not change the spec.
+          sync_app() {
+            app="$1"
+            phase=$(kubectl -n argocd get application "$app" -o jsonpath='{.status.operationState.phase}' 2>/dev/null || true)
+            if [ ! -s "$GEN_DIR/$app" ] && [ "$phase" != "Failed" ] && [ "$phase" != "Error" ]; then
+              return
+            fi
+            if [ "$phase" = "Running" ]; then
+              if [ ! -s "$GEN_DIR/$app" ]; then return; fi
+              i=0
+              while [ "$phase" = "Running" ] && [ $i -lt 60 ]; do
+                sleep 5
+                phase=$(kubectl -n argocd get application "$app" -o jsonpath='{.status.operationState.phase}' 2>/dev/null || true)
+                i=$((i+1))
+              done
+              [ "$phase" != "Running" ] || { echo "$app has an operation that did not finish before resync" >&2; return 1; }
+            fi
+            kubectl -n argocd patch application "$app" --type=merge \
+              -p '{"operation":{"sync":{"prune":true}}}'
+          }
+
           # wait_app <app> — Healthy+Synced, 10s interval, 15m budget. When a
           # patch WAS applied, additionally require status.reconciledAt to
           # ADVANCE past the pre-patch value: the patch→poll race
@@ -1018,6 +1044,10 @@ spec:
 
           echo "== patching inari-e2e-nats (ha=$HA)"
           patch_app inari-e2e-nats "/spec/source" "spec.source" "$NATS_VALUES" "-"
+
+          sync_app inari-e2e-server
+          sync_app inari-e2e-console
+          sync_app inari-e2e-nats
 
           echo "== waiting for candidate apps"
           wait_app inari-e2e-server
