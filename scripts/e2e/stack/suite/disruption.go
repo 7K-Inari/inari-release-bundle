@@ -89,10 +89,13 @@ func startTraffic(t TB, e *Env, seconds int) {
 }
 
 // stopTraffic waits out the sampler and returns the failed-request count.
+// Iteration count is not wall time: every HTTP request has its own latency,
+// so allow ten minutes even on slow clusters rather than truncating a valid
+// availability sample before it completes.
 func stopTraffic(t TB, e *Env) int {
 	t.Helper()
 	var out string
-	poll.Eventually(t, 180*time.Second, 3*time.Second, func() (bool, error) {
+	poll.Eventually(t, 10*time.Minute, 3*time.Second, func() (bool, error) {
 		o, err := kube.ExecInPod(e.Namespace, e.Toolbox, "cat", "/tmp/traffic.out")
 		if err != nil {
 			return false, nil
