@@ -214,7 +214,7 @@ func HALeaseSingleExecution(t TB, e *Env) {
 func HAStreamFencing(t TB, e *Env) {
 	evictionsBefore := countLinesContaining(serverLogs(t, e), "evicting stale session")
 
-	_, err := kube.Kubectl("-n", "inari-system", "scale", "deployment/inari-agent", "--replicas=3")
+	_, err := kube.Kubectl("-n", e.AgentNamespace, "scale", "deployment/inari-agent", "--replicas=3")
 	require.NoError(t, err)
 	fenced := false
 	_ = poll.Until(120*time.Second, 5*time.Second, func() (bool, error) {
@@ -228,7 +228,7 @@ func HAStreamFencing(t TB, e *Env) {
 		}
 		return false, nil
 	})
-	require.NoError(t, kube.Scale("inari-system", "deployment/inari-agent", 1, "180s"))
+	require.NoError(t, kube.Scale(e.AgentNamespace, "deployment/inari-agent", 1, "180s"))
 	require.True(t, fenced,
 		"HA(d2): no stale-session eviction was logged with 3 agent pods (fencing not exercised)")
 	waitClusterActive(t, e, "HA(d2): cluster active after the agent scaled back to 1")
@@ -241,16 +241,21 @@ func HAStreamFencing(t TB, e *Env) {
 // budget 60s to absorb kind CI noise.
 func HAAgentLeaderFailover(t TB, e *Env) {
 	// Leader election is enabled only here: HA(d2) above needs duplicate
-	// streams, which leader election would suppress.
-	_, err := kube.Run("helm", "upgrade", "--install", "inari-agent", e.AgentChartDir,
-		"--namespace", "default", "--reuse-values",
-		"--set", "leaderElection.enabled=true",
-		"--wait", "--timeout", "180s")
-	require.NoError(t, err, "HA(d3): enabling agent leader election")
-	require.NoError(t, kube.Scale("inari-system", "deployment/inari-agent", 2, "180s"))
+	// streams, which leader election would suppress. Patch the existing
+	// immutable deployment directly; reusing a kind-local chart directory or
+	// re-resolving an OCI chart would break the persistent-env contract.
+	args, err := kube.Kubectl("-n", e.AgentNamespace, "get", "deployment", "inari-agent",
+		"-o", "jsonpath={.spec.template.spec.containers[0].args}")
+	require.NoError(t, err, "HA(d3): reading agent arguments")
+	if !strings.Contains(args, "--leader-elect") {
+		_, err = kube.Kubectl("-n", e.AgentNamespace, "patch", "deployment", "inari-agent",
+			"--type=json", "-p", `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--leader-elect"}]`)
+		require.NoError(t, err, "HA(d3): enabling agent leader election")
+	}
+	require.NoError(t, kube.Scale(e.AgentNamespace, "deployment/inari-agent", 2, "180s"))
 
 	holder := func() string {
-		out, err := kube.Kubectl("-n", "inari-system", "get", "lease", "inari-agent.inari.dev",
+		out, err := kube.Kubectl("-n", e.AgentNamespace, "get", "lease", "inari-agent.inari.dev",
 			"-o", "jsonpath={.spec.holderIdentity}")
 		if err != nil {
 			return ""
@@ -266,7 +271,7 @@ func HAAgentLeaderFailover(t TB, e *Env) {
 	t.Logf("HA(d3): leader pod: %s", leader)
 
 	kill := time.Now()
-	_, err = kube.Kubectl("-n", "inari-system", "delete", "pod", leader, "--wait=false")
+	_, err = kube.Kubectl("-n", e.AgentNamespace, "delete", "pod", leader, "--wait=false")
 	require.NoError(t, err)
 	newLeader := ""
 	poll.Eventually(t, 120*time.Second, 5*time.Second, func() (bool, error) {
@@ -279,7 +284,7 @@ func HAAgentLeaderFailover(t TB, e *Env) {
 	waitClusterActive(t, e, "HA(d3): cluster active after leader failover")
 	t.Logf("HA(d3): failover %s (kill -> new leader), new leader: %s",
 		failover.Round(time.Second), newLeader)
-	require.NoError(t, kube.Scale("inari-system", "deployment/inari-agent", 1, "180s"))
+	require.NoError(t, kube.Scale(e.AgentNamespace, "deployment/inari-agent", 1, "180s"))
 }
 
 // --- HA(a): delete one server pod mid-run -----------------------------------

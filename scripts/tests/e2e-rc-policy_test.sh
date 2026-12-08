@@ -17,6 +17,7 @@ check() {
 not_in() { ! grep -Eq "$1" "$2"; }
 openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
 runner_rbac() { sed -n '22,98p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
+runner_agent_rbac() { sed -n '480,520p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 
 check "shared candidate workflow exists" test -f .github/workflows/e2e-candidate.yaml
 check "release gate uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/release-e2e.yaml
@@ -57,6 +58,12 @@ check "newEnv uses the shared HA parser" grep -Fq 'HA:            haEnabled()' s
 check "HA PDB assertion tolerates transient API reads" grep -Fq 'HA(c): PodDisruptionBudget present at replicaCount=2' scripts/e2e/stack/suite/disruption.go
 check "e2e runner can read PodDisruptionBudgets" runner_rbac 'resources: ["poddisruptionbudgets"]'
 check "HA lease check uses a quiet-window baseline" grep -Fq 'beforeLeaseAcquisitions := leaseAcquisitionCounts(serverLogs(t, e))' scripts/e2e/stack/suite/disruption.go
+check "HA agent operations use the handoff namespace" not_in '"inari-system"' scripts/e2e/stack/suite/disruption.go
+check "HA leader election avoids chart re-resolution" not_in 'e.AgentChartDir' scripts/e2e/stack/suite/disruption.go
+check "HA leader election is enabled directly" grep -Fq '"--leader-elect"' scripts/e2e/stack/suite/disruption.go
+check "runner can disrupt agent pods" runner_agent_rbac 'resources: ["pods"]'
+check "runner can patch agent deployment" runner_agent_rbac 'resources: ["deployments"]'
+check "runner can read agent leases" runner_agent_rbac 'resources: ["leases"]'
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
