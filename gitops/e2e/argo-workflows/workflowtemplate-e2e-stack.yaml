@@ -906,7 +906,6 @@ spec:
               | .cache = {backend: "redis"}
               | .redis = {enabled: true, image: {registry: "docker.io", repository: "bitnamilegacy/redis", tag: "8.2.1"}}
               | .extraEnv += [
-                  {name: "INARI_SCAFFOLD_TEMPLATE_DIR", value: "/templates"},
                   {name: "INARI_SCAFFOLD_GIT_ORG", value: "e2e-platform"},
                   {name: "INARI_SCAFFOLD_RECONCILE_INTERVAL", value: "5s"}
                 ]

@@ -40,6 +40,10 @@ check "old weekly CronWorkflow removed" test ! -e gitops/e2e/argo-workflows/cron
 check "old upgrade CronWorkflow removed" test ! -e gitops/e2e/argo-workflows/cronworkflow-upgrade.yaml
 
 check "console provisioner has no edge fallback" not_in 'envOr\("CONSOLE_BUNDLE_TAG", "edge"\)' scripts/e2e/stack/suite/provision.go
+check "Argo omits the removed scaffold directory variable" not_in 'INARI_SCAFFOLD_TEMPLATE_DIR' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "local provisioner omits the removed scaffold directory variable" not_in 'INARI_SCAFFOLD_TEMPLATE_DIR' scripts/e2e/stack/suite/provision.go
+check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
+check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
 check "tunnel accepts immutable source images" grep -q 'KUBEPROXY_SOURCE_IMAGE' scripts/e2e/kubectl/kubectl-tunnel.sh
 check "tunnel requires explicit source-build opt-in" grep -q 'ALLOW_SOURCE_BUILD' scripts/e2e/kubectl/kubectl-tunnel.sh
 check "server env has immutable chart bootstrap" grep -q 'targetRevision: inari-server-v' gitops/e2e/env/inari-server.yaml

@@ -2,6 +2,9 @@
 target-branch: main
 chart-dirs:
   - charts
+# Keep release-please's generated version markers valid. Its YAML updater
+# writes one space before x-release-please-version comments.
+lint-conf: lintconf.yaml
 # Subchart repositories ct resolves during dependency build (inari-server's
 # optional redis dependency + NATS subchart + Flipt subchart).
 chart-repos:
