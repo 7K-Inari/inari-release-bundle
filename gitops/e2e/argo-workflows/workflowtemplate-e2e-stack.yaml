@@ -1440,6 +1440,9 @@ spec:
             -H "Accept: application/vnd.oci.image.manifest.v1+json" \
             "https://ghcr.io/v2/7k-inari/charts/inari-agent/manifests/$AGENT_CHART_DIGEST")
           layer_digest=$(printf %s "$manifest" | jq -er '.layers | select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))')
+          # sha256sum expects bare hex. BusyBox otherwise reports a mismatch
+          # even when the downloaded bytes match the OCI sha256:<hex> digest.
+          layer_sha=${layer_digest#sha256:}
           # The manifest already selected the immutable layer. Retry both the
           # download and its digest check because a truncated/corrupted response
           # is not a reason to fall back to a mutable tag.
@@ -1449,7 +1452,7 @@ spec:
             if curl -sfL -H "Authorization: Bearer $token" \
               "https://ghcr.io/v2/7k-inari/charts/inari-agent/blobs/$layer_digest" \
               -o /tmp/inari-agent-chart.tgz \
-              && echo "$layer_digest  /tmp/inari-agent-chart.tgz" | sha256sum -c -; then
+              && echo "$layer_sha  /tmp/inari-agent-chart.tgz" | sha256sum -c -; then
               download_ok=true
               break
             fi
