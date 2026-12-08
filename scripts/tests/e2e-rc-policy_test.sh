@@ -52,6 +52,7 @@ check "agent chart download retries only its immutable blob" grep -q 'for attemp
 check "agent checksum strips the OCI digest algorithm prefix" grep -Fq 'layer_sha=${layer_digest#sha256:}' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent ESO assertion allows the cold-start budget" grep -Fq '"600s", "externalsecret/inari-agent-oidc-client"' scripts/e2e/stack/suite/cluster.go
 check "suite accepts the Argo HA boolean" grep -Fq 'case "1", "true":' scripts/e2e/stack/suite/env.go
+check "newEnv uses the shared HA parser" grep -Fq 'HA:            haEnabled()' scripts/e2e/stack/suite/env.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml

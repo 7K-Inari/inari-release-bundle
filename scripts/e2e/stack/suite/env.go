@@ -207,7 +207,7 @@ func newEnv(h Handoff) *Env {
 	h = normalizeHandoff(h)
 	e := &Env{
 		Handoff:       h,
-		HA:            os.Getenv("E2E_HA") == "1",
+		HA:            haEnabled(),
 		MigrationsDir: migrationsDir(),
 		GitURL:        strings.TrimRight(os.Getenv("E2E_GIT_URL"), "/"),
 	}

@@ -28,6 +28,13 @@ func TestHAEnabledAcceptsArgoBoolean(t *testing.T) {
 	}
 }
 
+func TestNewEnvUsesHAEnabled(t *testing.T) {
+	t.Setenv("E2E_HA", "true")
+	if env := newEnv(Handoff{}); !env.HA {
+		t.Fatal("newEnv ignored Argo's E2E_HA=true and would skip every HA spec")
+	}
+}
+
 func TestNormalizeHandoffDefaultsAgentNamespace(t *testing.T) {
 	// Kind file handoffs and pre-agent_namespace ConfigMaps carry no
 	// agent_namespace: the default keeps the historical kind behavior
