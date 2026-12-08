@@ -74,6 +74,7 @@ check "final candidate-result artifact is always uploaded after resolution" grep
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
 check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "console contract OpenAPI signature is verified by digest" grep -q 'CONTRACT_OPENAPI_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "resolver fetches unnamed Helm OCI layers by digest" grep -q '"blob", "fetch"' scripts/rc-candidate.mjs
 check "agent installs the local digest-verified chart package" grep -q 'helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml

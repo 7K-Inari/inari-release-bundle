@@ -829,10 +829,17 @@ function makeIo(bundleRoot) {
     async readAgentChart(ref) {
       const directory = await mkdtemp(join(tmpdir(), "inari-rc-agent-chart-"));
       try {
-        await run("oras", ["pull", ref, "--output", directory]);
-        const files = (await readdir(directory)).filter((file) => file.endsWith(".tgz"));
-        if (files.length !== 1) throw new Error(`expected one chart package in ${ref}`);
-        const text = await run("helm", ["show", "chart", join(directory, files[0])]);
+        // Helm OCI layers do not necessarily carry org.opencontainers.image.title.
+        // Plain `oras pull` skips those unnamed layers, so fetch the manifest's
+        // single chart blob explicitly by its content digest instead.
+        const manifest = JSON.parse(await run("oras", ["manifest", "fetch", ref]));
+        if (!Array.isArray(manifest.layers) || manifest.layers.length !== 1 || !DIGEST.test(manifest.layers[0].digest)) {
+          throw new Error(`expected one digest-addressed Helm layer in ${ref}`);
+        }
+        const repository = ref.slice(0, ref.indexOf("@"));
+        const packagePath = join(directory, "inari-agent-chart.tgz");
+        await run("oras", ["blob", "fetch", `${repository}@${manifest.layers[0].digest}`, "--output", packagePath]);
+        const text = await run("helm", ["show", "chart", packagePath]);
         return {
           version: scalar(text, "version", ref),
           appVersion: scalar(text, "appVersion", ref),
