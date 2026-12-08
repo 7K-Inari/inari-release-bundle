@@ -907,7 +907,15 @@ spec:
               | .redis = {enabled: true, image: {registry: "docker.io", repository: "bitnamilegacy/redis", tag: "8.2.1"}}
               | .extraEnv += [
                   {name: "INARI_SCAFFOLD_GIT_ORG", value: "e2e-platform"},
-                  {name: "INARI_SCAFFOLD_RECONCILE_INTERVAL", value: "5s"}
+                  {name: "INARI_SCAFFOLD_RECONCILE_INTERVAL", value: "5s"},
+                  {name: "INARI_TRUSTED_SOURCES_FILE", value: "/etc/inari/sources.yaml"},
+                  {name: "INARI_SCAFFOLD_TEMPLATE_CACHE_DIR", value: "/var/tmp/inari-template-cache"}
+                ]
+              | .extraVolumes += [
+                  {name: "trusted-sources", configMap: {name: "inari-e2e-trusted-sources"}}
+                ]
+              | .extraVolumeMounts += [
+                  {name: "trusted-sources", mountPath: "/etc/inari", readOnly: true}
                 ]
             else base end')
           CONSOLE_VALUES=$(jq -nc --arg tag "$CONSOLE_IMAGE_REF" '{
@@ -1035,6 +1043,19 @@ spec:
             echo "  $app never became Healthy/Synced" >&2
             return 1
           }
+
+          if [ "$HA" = "true" ]; then
+            echo "== waiting for the digest-pinned HA template source"
+            actual=""
+            i=0
+            while [ $i -lt 60 ]; do
+              actual=$(kubectl -n inari-e2e get configmap inari-e2e-trusted-sources -o jsonpath='{.metadata.annotations.inari\.io/fixture-index-digest}' 2>/dev/null || true)
+              [ "$actual" = "sha256:12279303b085b0927d9e463b0944edf9883ab1f671da2a5bdee6625d3258a956" ] && break
+              i=$((i+1)); sleep 5
+            done
+            [ "$actual" = "sha256:12279303b085b0927d9e463b0944edf9883ab1f671da2a5bdee6625d3258a956" ] \
+              || { echo "trusted-source ConfigMap has unexpected fixture digest: ${actual:-missing}" >&2; exit 1; }
+          fi
 
           echo "== [$STAGE] patching inari-e2e-server (ref=$SERVER_REF, image=$SERVER_IMAGE, ha=$HA)"
           patch_app inari-e2e-server "/spec/sources/0" "spec.sources[0]" "$SERVER_VALUES" "$SERVER_REF"

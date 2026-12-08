@@ -282,6 +282,12 @@ func HAAgentLeaderFailover(t TB, e *Env) {
 // deliberately NOT lease-gated, ADR-0011) plus the durable JetStream
 // consumer groups (ADR-0014) must keep processing work.
 func HAPodKill(t TB, e *Env) {
+	// Startup source sync is best-effort. Require the canonical template to be
+	// visible before disruption so a transient registry delay is not mistaken
+	// for a reconcile-loop failure after the pod kill.
+	poll.Eventually(t, 180*time.Second, 5*time.Second, func() (bool, error) {
+		return e.API.GetSourceTemplate("e2e", "go-service") == nil, nil
+	}, "HA(a): e2e/go-service is visible before pod disruption")
 	installSampler(t, e)
 	victim, err := kube.Kubectl("-n", e.Namespace, "get", "pods", "-l", serverLabel,
 		"-o", "jsonpath={.items[0].metadata.name}")

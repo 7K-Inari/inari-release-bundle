@@ -537,15 +537,45 @@ func installServer(c *ProvisionConfig) error {
 		{"name": "INARI_GIT_PROVIDER", "value": "local"},
 		{"name": "INARI_GIT_LOCAL_ROOT", "value": "/var/lib/inari/git"},
 	}
+	extraVolumes := []map[string]any{
+		{"name": "git-repos", "hostPath": map[string]any{"path": "/git", "type": "Directory"}},
+	}
+	extraVolumeMounts := []map[string]any{
+		{"name": "git-repos", "mountPath": "/var/lib/inari/git"},
+	}
 	if c.HA {
-		// HA-only scaffold knobs: disruption block HA(a) drives a real
-		// scaffold run to prove the claim-based reconcile loop keeps
-		// progressing after a pod loss. Never set in non-HA mode.
+		// HA(a) drives a real source-qualified OCI template run to prove the
+		// claim-based reconcile loop progresses after a pod loss. The fixture
+		// is development-only and digest-pinned; never configure it in non-HA.
+		rawSources, err := os.ReadFile(testdataFile("trusted-sources-e2e.yaml"))
+		if err != nil {
+			return err
+		}
+		configMap := fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inari-e2e-trusted-sources
+  namespace: %s
+data:
+  sources.yaml: |
+    %s
+`, c.Namespace, strings.ReplaceAll(strings.TrimSpace(string(rawSources)), "\n", "\n    "))
+		if _, err := kube.ApplyStdin(configMap); err != nil {
+			return fmt.Errorf("applying trusted template source: %w", err)
+		}
 		extraEnv = append(extraEnv,
 			map[string]string{"name": "INARI_SCAFFOLD_GIT_ORG", "value": "e2e-platform"},
-			map[string]string{"name": "INARI_SCAFFOLD_RECONCILE_INTERVAL", "value": "5s"})
+			map[string]string{"name": "INARI_SCAFFOLD_RECONCILE_INTERVAL", "value": "5s"},
+			map[string]string{"name": "INARI_TRUSTED_SOURCES_FILE", "value": "/etc/inari/sources.yaml"},
+			map[string]string{"name": "INARI_SCAFFOLD_TEMPLATE_CACHE_DIR", "value": "/var/tmp/inari-template-cache"})
+		extraVolumes = append(extraVolumes,
+			map[string]any{"name": "trusted-sources", "configMap": map[string]any{"name": "inari-e2e-trusted-sources"}})
+		extraVolumeMounts = append(extraVolumeMounts,
+			map[string]any{"name": "trusted-sources", "mountPath": "/etc/inari", "readOnly": true})
 	}
 	extraEnvJSON, _ := json.Marshal(extraEnv)
+	extraVolumesJSON, _ := json.Marshal(extraVolumes)
+	extraVolumeMountsJSON, _ := json.Marshal(extraVolumeMounts)
 	serverValues := "server-values-e2e.yaml"
 	if c.HA {
 		serverValues = "server-values-e2e-ha.yaml"
@@ -563,8 +593,8 @@ func installServer(c *ProvisionConfig) error {
 		"--set", "nats.enabled=false",
 		"--set", "nats.url=nats://nats:4222",
 		"--set-json", "extraEnv=" + string(extraEnvJSON),
-		"--set-json", `extraVolumes=[{"name":"git-repos","hostPath":{"path":"/git","type":"Directory"}}]`,
-		"--set-json", `extraVolumeMounts=[{"name":"git-repos","mountPath":"/var/lib/inari/git"}]`,
+		"--set-json", "extraVolumes=" + string(extraVolumesJSON),
+		"--set-json", "extraVolumeMounts=" + string(extraVolumeMountsJSON),
 		"--wait", "--timeout", "10m",
 	}
 	if c.CacheBackend == "redis" {

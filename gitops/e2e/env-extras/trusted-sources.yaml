@@ -1,0 +1,38 @@
+# HA-only trusted template source. Keep data.sources.yaml byte-for-byte equal
+# to scripts/e2e/stack/testdata/trusted-sources-e2e.yaml (guarded by Go test).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inari-e2e-trusted-sources
+  annotations:
+    inari.io/fixture-index-digest: "sha256:12279303b085b0927d9e463b0944edf9883ab1f671da2a5bdee6625d3258a956"
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-env-extras
+data:
+  sources.yaml: |
+    # Immutable development-only fixture published by run 48130083997 from
+    # inari-server v4.1.1 / 0f476e774bbdca1b8fec9be99ce74fbcad3bcdd2.
+    environment: development
+    template:
+      syncInterval: 30s
+      sources:
+        - id: e2e
+          indexRef: ghcr.io/7k-inari/e2e-templates/index@sha256:12279303b085b0927d9e463b0944edf9883ab1f671da2a5bdee6625d3258a956
+          trustTier: experimental
+          allowUnsigned: development-only
+          artifactPrefixes:
+            - ghcr.io/7k-inari/e2e-templates/
+          publisher:
+            issuer: https://token.actions.githubusercontent.com
+            repository: 7K-Inari/inari-release-bundle
+            workflows:
+              index: .github/workflows/release.yml
+              catalogPackage: .github/workflows/release-oci.yml
+              template: .github/workflows/release-oci.yml
+              helmChart: .github/workflows/release-chart.yml
+              smokeSuite: .github/workflows/release-smoke-suite.yml
+            workflowSha: ccb3861235e34c064ca0285d5d554bc6d7f6c117
+            sourceRepository: 7K-Inari/inari-server
+            sourceWorkflow: .github/workflows/publish.yml
+            sourceRef: refs/tags/v4.1.1
+            event: workflow_dispatch

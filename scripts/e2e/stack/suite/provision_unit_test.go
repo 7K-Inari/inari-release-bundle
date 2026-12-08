@@ -13,6 +13,33 @@ import (
 	"testing"
 )
 
+func TestTrustedSourceConfigMapParity(t *testing.T) {
+	raw, err := os.ReadFile(testdataFile("trusted-sources-e2e.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(stackDir(), "..", "..", "..", "gitops", "e2e", "env-extras", "trusted-sources.yaml")
+	manifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "  sources.yaml: |\n"
+	_, block, found := strings.Cut(string(manifest), marker)
+	if !found {
+		t.Fatal("trusted-source ConfigMap has no sources.yaml block")
+	}
+	var lines []string
+	for _, line := range strings.Split(block, "\n") {
+		if line != "" && !strings.HasPrefix(line, "    ") {
+			break
+		}
+		lines = append(lines, strings.TrimPrefix(line, "    "))
+	}
+	if got := strings.TrimSpace(strings.Join(lines, "\n")); got != strings.TrimSpace(string(raw)) {
+		t.Fatalf("ConfigMap and local trusted-source files differ:\n%s", got)
+	}
+}
+
 func TestConsoleBundleTag(t *testing.T) {
 	validDigest := "sha256:" + strings.Repeat("a", 64)
 	for _, tc := range []struct {

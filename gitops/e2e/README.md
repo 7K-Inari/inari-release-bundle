@@ -152,6 +152,11 @@ choice.
    Release PR updates trigger checks and `ARGO_TOKEN` as the full Bearer header
    for the namespace-scoped `e2e-submitter` identity. No external evidence
    service credentials are required.
+7. **HA template fixture** — the public, immutable GHCR packages
+   `e2e-templates/go-service` and `e2e-templates/index` back the real HA
+   scaffold-recovery probe. They are unsigned development-only fixtures, not
+   production catalog content. Refresh them through `e2e-template-fixture.yml`
+   and pin the new index digest as described in `scripts/e2e/template-fixture/README.md`.
 
 DNS needs no action: external-dns creates the records from the HTTPRoute
 annotations (same mechanism as the live instance, proxied flag flipped).

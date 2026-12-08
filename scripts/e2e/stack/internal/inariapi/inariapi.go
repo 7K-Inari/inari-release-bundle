@@ -293,14 +293,22 @@ func (c *Client) Evaluate(clusterID, image string) (Evaluation, error) {
 	return eval, err
 }
 
-// CreateScaffoldRun starts a go-service template run and returns its id.
+// GetSourceTemplate verifies that one canonical source-qualified template is
+// visible. Startup OCI synchronization is asynchronous, so HA uses this as a
+// readiness gate before exercising the scaffold reconcile loop.
+func (c *Client) GetSourceTemplate(source, name string) error {
+	var out any
+	return c.GetJSON("/tenants/"+c.Tenant+"/templates/"+source+"/"+name, &out)
+}
+
+// CreateScaffoldRun starts the source-qualified e2e/go-service template run.
 func (c *Client) CreateScaffoldRun(values map[string]any) (string, error) {
 	var resp struct {
 		Run struct {
 			ID string `json:"id"`
 		} `json:"run"`
 	}
-	err := c.PostJSON("/tenants/"+c.Tenant+"/templates/go-service/runs",
+	err := c.PostJSON("/tenants/"+c.Tenant+"/templates/e2e/go-service/runs",
 		map[string]any{"values": values}, &resp)
 	return resp.Run.ID, err
 }
