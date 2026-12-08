@@ -41,6 +41,7 @@ scripts/e2e/
 │   └── kubectl-tunnel.sh         # gateway-mode chain: kubeproxy → tunnel-agent → apiserver
 ├── lib/
 │   └── ui-proxy.mjs              # single-origin shim shared by the UI suites
+├── template-fixture/             # immutable development-only OCI go-service fixture publisher
 └── stack/                      # golden-path suite — provisions AND asserts (self-contained Go
     │                           #   module, tag e2e; shell→Go migration complete, golden-path.sh
     │                           #   deleted in phase 3)

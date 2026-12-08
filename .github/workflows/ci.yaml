@@ -40,8 +40,8 @@ jobs:
       - name: Shellcheck scripts
         run: |
           sudo apt-get update -y && sudo apt-get install -y shellcheck
-          shellcheck -S warning scripts/*.sh scripts/lib/*.sh
-          bash -n scripts/*.sh scripts/lib/*.sh
+          shellcheck -S warning scripts/*.sh scripts/lib/*.sh scripts/e2e/template-fixture/*.sh scripts/tests/e2e-template-fixture_test.sh
+          bash -n scripts/*.sh scripts/lib/*.sh scripts/e2e/template-fixture/*.sh scripts/tests/e2e-template-fixture_test.sh
 
       - name: helm lint
         run: |
@@ -61,6 +61,7 @@ jobs:
           scripts/tests/chart-content-digest_test.sh
           scripts/tests/resolve-edge-version_test.sh
           scripts/tests/e2e-rc-policy_test.sh
+          scripts/tests/e2e-template-fixture_test.sh
           scripts/tests/release-please-prerelease_test.sh
           node --test scripts/tests/rc-candidate.test.mjs
 
