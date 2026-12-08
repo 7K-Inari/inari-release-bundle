@@ -18,6 +18,7 @@ not_in() { ! grep -Eq "$1" "$2"; }
 openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
 runner_rbac() { sed -n '22,98p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 runner_agent_rbac() { sed -n '480,520p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
+agent_args_reset() { grep -Fq '"args":["--health-probe-bind-address=:8081","--metrics-bind-address=:8080"]' "$1"; }
 
 check "shared candidate workflow exists" test -f .github/workflows/e2e-candidate.yaml
 check "release gate uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/release-e2e.yaml
@@ -65,6 +66,8 @@ check "runner can disrupt agent pods" runner_agent_rbac 'resources: ["pods"]'
 check "runner can patch agent deployment" runner_agent_rbac 'resources: ["deployments"]'
 check "runner can scale agent deployment" runner_agent_rbac 'resources: ["deployments/scale"]'
 check "runner can read agent leases" runner_agent_rbac 'resources: ["leases"]'
+check "HA resets agent arguments declaratively" agent_args_reset scripts/e2e/stack/suite/disruption.go
+check "agent ensure resets leader arguments before Helm" agent_args_reset gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "HA traffic sampler wait covers HTTP latency" grep -Fq '10*time.Minute, 3*time.Second' scripts/e2e/stack/suite/disruption.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml

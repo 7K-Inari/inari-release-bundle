@@ -1475,6 +1475,11 @@ spec:
           # control plane poisons every later run. agent-ensure issues a
           # fresh token per run anyway, so force re-registration.
           kubectl -n inari-e2e-agent delete configmap inari-agent-registration --ignore-not-found
+          # HA(d3) enables --leader-elect directly on the existing Deployment.
+          # Restore the chart's declarative args before Helm so that test-only
+          # field ownership cannot conflict with the immutable chart package.
+          kubectl -n inari-e2e-agent patch deployment inari-agent --type=merge \
+            -p '{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--health-probe-bind-address=:8081","--metrics-bind-address=:8080"]}]}}}}'
 
           # controlPlane: in-cluster h2c — the live agent precedent (the istio
           # gateway's H2 bidi path to the public gw hostname is broken; the
