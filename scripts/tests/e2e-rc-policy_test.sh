@@ -46,6 +46,9 @@ check "HA Argo config uses the trusted-source file and writable cache" bash -c '
 check "HA local config uses the trusted-source file and writable cache" bash -c 'grep -q 'INARI_TRUSTED_SOURCES_FILE' scripts/e2e/stack/suite/provision.go && grep -q 'INARI_SCAFFOLD_TEMPLATE_CACHE_DIR' scripts/e2e/stack/suite/provision.go'
 check "HA scaffold run uses the canonical source-qualified route" grep -q 'templates/e2e/go-service/runs' scripts/e2e/stack/internal/inariapi/inariapi.go
 check "E2E template index is digest-pinned" grep -Eq 'indexRef: ghcr.io/7k-inari/e2e-templates/index@sha256:[a-f0-9]{64}' scripts/e2e/stack/testdata/trusted-sources-e2e.yaml
+check "API schema export creates its output directory" grep -q 'mkdir -p /srv/dist /srv/e2e /artifacts/out' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "agent chart download retries only its immutable blob" grep -q 'for attempt in 1 2 3 4' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
 check "tunnel accepts immutable source images" grep -q 'KUBEPROXY_SOURCE_IMAGE' scripts/e2e/kubectl/kubectl-tunnel.sh

@@ -368,6 +368,43 @@ func (c *KC) GroupByPath(adminToken, path string) (string, error) {
 	return g[0].ID, nil
 }
 
+const planLimitsAttribute = "inari.plan.limits.v1"
+
+// EnsureOrganizationPlanLimits supplies the OSS unlimited plan document when
+// the explicitly selected Keycloak provider would otherwise fail closed on a
+// missing attribute. An existing non-empty plan is authoritative and is never
+// overwritten. KC organization updates require the full representation.
+func (c *KC) EnsureOrganizationPlanLimits(adminToken, orgID string) error {
+	path := "/organizations/" + orgID
+	_, decoded, err := c.api(adminToken, "GET", path, nil)
+	if err != nil {
+		return err
+	}
+	organization, _ := decoded.(map[string]any)
+	if organization == nil {
+		return fmt.Errorf("GET %s returned a non-object", path)
+	}
+	attributes := map[string][]string{}
+	if raw, ok := organization["attributes"]; ok && raw != nil {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(encoded, &attributes); err != nil {
+			return fmt.Errorf("decoding organization attributes: %w", err)
+		}
+	}
+	for _, value := range attributes[planLimitsAttribute] {
+		if strings.TrimSpace(value) != "" {
+			return nil
+		}
+	}
+	attributes[planLimitsAttribute] = []string{`{"allFeatures":true}`}
+	organization["attributes"] = attributes
+	_, _, err = c.api(adminToken, "PUT", path, organization)
+	return err
+}
+
 // JoinOrganization adds a user to a KC organization. KC 26.3 removed
 // PUT .../members/{userId} (405): membership is POST .../members with the
 // user ID as a JSON string body (201); a duplicate add answers 409 — that
