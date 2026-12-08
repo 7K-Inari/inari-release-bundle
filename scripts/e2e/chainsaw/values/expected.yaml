@@ -8,8 +8,8 @@
 #   - keycloak.instances ↔ charts/inari-platform/values.yaml keycloak.instances
 #   - openfga.replicas  ↔ gitops/platform/openfga.yaml replicaCount
 agent:
-  supportedRange: ">=0.5.0 <0.6.0"
-  recommended: "0.5.1"
+  supportedRange: ">=0.7.0 <0.8.0"
+  recommended: "0.7.0"
 postgresql:
   instances: 1
 keycloak:
