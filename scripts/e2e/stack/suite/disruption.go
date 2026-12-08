@@ -237,6 +237,16 @@ func HAStreamFencing(t TB, e *Env) {
 	waitClusterActive(t, e, "HA(d2): cluster active after the agent scaled back to 1")
 }
 
+// readyLeaseHolder rejects Lease history whose pod disappeared in an earlier
+// rollout. Both the initial leader and its replacement must be current Ready
+// pods; a stale holder is not disruption evidence and must not be deleted.
+func readyLeaseHolder(holder, ready string, readyErr error) string {
+	if holder == "" || readyErr != nil || strings.TrimSpace(ready) != "true" {
+		return ""
+	}
+	return holder
+}
+
 // --- HA(d3): agent leader failover within budget ----------------------------
 // ACTIVE-PASSIVE agent HA (inari-agent W1): with 2 pods and leader election,
 // killing the leader must promote a standby and restore the stream inside a
@@ -264,13 +274,18 @@ func HAAgentLeaderFailover(t TB, e *Env) {
 			return ""
 		}
 		h, _, _ := strings.Cut(strings.TrimSpace(out), "_")
-		return h
+		if h == "" {
+			return ""
+		}
+		ready, readyErr := kube.Kubectl("-n", e.AgentNamespace, "get", "pod", h,
+			"-o", "jsonpath={.status.containerStatuses[0].ready}")
+		return readyLeaseHolder(h, ready, readyErr)
 	}
 	leader := ""
 	poll.Eventually(t, 120*time.Second, 5*time.Second, func() (bool, error) {
 		leader = holder()
 		return leader != "", nil
-	}, "HA(d3): agent lease holder present (leaderElection.enabled not effective?)")
+	}, "HA(d3): agent lease holder is a current Ready pod (leaderElection.enabled not effective?)")
 	t.Logf("HA(d3): leader pod: %s", leader)
 
 	kill := time.Now()
