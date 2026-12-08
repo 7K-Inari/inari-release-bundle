@@ -542,7 +542,6 @@ func installServer(c *ProvisionConfig) error {
 		// scaffold run to prove the claim-based reconcile loop keeps
 		// progressing after a pod loss. Never set in non-HA mode.
 		extraEnv = append(extraEnv,
-			map[string]string{"name": "INARI_SCAFFOLD_TEMPLATE_DIR", "value": "/templates"},
 			map[string]string{"name": "INARI_SCAFFOLD_GIT_ORG", "value": "e2e-platform"},
 			map[string]string{"name": "INARI_SCAFFOLD_RECONCILE_INTERVAL", "value": "5s"})
 	}
