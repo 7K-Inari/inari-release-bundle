@@ -56,6 +56,7 @@ check "suite accepts the Argo HA boolean" grep -Fq 'case "1", "true":' scripts/e
 check "newEnv uses the shared HA parser" grep -Fq 'HA:            haEnabled()' scripts/e2e/stack/suite/env.go
 check "HA PDB assertion tolerates transient API reads" grep -Fq 'HA(c): PodDisruptionBudget present at replicaCount=2' scripts/e2e/stack/suite/disruption.go
 check "e2e runner can read PodDisruptionBudgets" runner_rbac 'resources: ["poddisruptionbudgets"]'
+check "HA lease check uses a quiet-window baseline" grep -Fq 'beforeLeaseAcquisitions := leaseAcquisitionCounts(serverLogs(t, e))' scripts/e2e/stack/suite/disruption.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
