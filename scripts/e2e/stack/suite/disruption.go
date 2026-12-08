@@ -137,10 +137,17 @@ func HAMigrationLockRace(t TB, e *Env) {
 
 	// The W1 chart knobs at replicaCount >= 2: PDB (minAvailable: 1) and
 	// rollingUpdate maxUnavailable: 0.
-	minAvail, err := kube.Kubectl("-n", e.Namespace, "get", "pdb", "inari-server",
-		"-o", "jsonpath={.spec.minAvailable}")
-	require.NoError(t, err, "HA(c): PodDisruptionBudget inari-server missing at replicaCount=2")
-	assert.Equal(t, "1", strings.TrimSpace(minAvail), "HA(c): pdb minAvailable")
+	minAvail := ""
+	poll.Eventually(t, 120*time.Second, 5*time.Second, func() (bool, error) {
+		out, err := kube.Kubectl("-n", e.Namespace, "get", "pdb", "inari-server",
+			"-o", "jsonpath={.spec.minAvailable}")
+		if err != nil {
+			return false, nil // transient apiserver error or Argo still converging
+		}
+		minAvail = strings.TrimSpace(out)
+		return minAvail != "", nil
+	}, "HA(c): PodDisruptionBudget present at replicaCount=2")
+	assert.Equal(t, "1", minAvail, "HA(c): pdb minAvailable")
 	maxUnavail, err := kube.Kubectl("-n", e.Namespace, "get", "deployment", "inari-server",
 		"-o", "jsonpath={.spec.strategy.rollingUpdate.maxUnavailable}")
 	require.NoError(t, err)

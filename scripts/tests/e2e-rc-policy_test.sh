@@ -53,6 +53,7 @@ check "agent checksum strips the OCI digest algorithm prefix" grep -Fq 'layer_sh
 check "agent ESO assertion allows the cold-start budget" grep -Fq '"600s", "externalsecret/inari-agent-oidc-client"' scripts/e2e/stack/suite/cluster.go
 check "suite accepts the Argo HA boolean" grep -Fq 'case "1", "true":' scripts/e2e/stack/suite/env.go
 check "newEnv uses the shared HA parser" grep -Fq 'HA:            haEnabled()' scripts/e2e/stack/suite/env.go
+check "HA PDB assertion tolerates transient API reads" grep -Fq 'HA(c): PodDisruptionBudget present at replicaCount=2' scripts/e2e/stack/suite/disruption.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
