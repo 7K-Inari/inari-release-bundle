@@ -126,13 +126,39 @@ jobs:
           exit 1
 
       - name: Record immutable chart metadata
+        env:
+          CHART_NAME: ${{ steps.chart.outputs.name }}
+          CHART_VERSION: ${{ steps.chart.outputs.version }}
+          CHART_PATH: ${{ matrix.chart-path }}
+          CHART_DIGEST: ${{ steps.push.outputs.digest }}
         run: |
+          set -euo pipefail
+          content_digest=$(scripts/rc-candidate.sh digest --bundle-root "$GITHUB_WORKSPACE" \
+            --bundle-ref "$GITHUB_SHA" --chart-path "$CHART_PATH")
+          channel=$(awk '/^  inari.io\/release-channel:/ {gsub(/"/, "", $2); print $2; exit}' "$CHART_PATH/Chart.yaml")
+          lock_hash=$(awk '/^  inari.io\/candidate-lock-hash:/ {gsub(/"/, "", $2); print $2; exit}' "$CHART_PATH/Chart.yaml")
+          channel=${channel:-stable}
+          promoted_candidate=""
+          promotion_receipt=""
+          if [ -f rc-promotion.lock.json ]; then
+            promoted_candidate=$(jq -r --arg name "$CHART_NAME" --arg version "$CHART_VERSION" \
+              'if .rcCharts[$name].stableVersion == $version then .sourceCandidateId // "" else "" end' rc-promotion.lock.json)
+            if [ -n "$promoted_candidate" ]; then
+              promotion_receipt=$(jq -r .receiptHash rc-promotion.lock.json)
+            fi
+          fi
           jq -cnS \
-            --arg name "${{ steps.chart.outputs.name }}" \
-            --arg version "${{ steps.chart.outputs.version }}" \
-            --arg digest "${{ steps.push.outputs.digest }}" \
+            --arg name "$CHART_NAME" \
+            --arg version "$CHART_VERSION" \
+            --arg digest "$CHART_DIGEST" \
             --arg sourceSha "$GITHUB_SHA" \
-            '{schemaVersion: 1, chart: $name, version: $version, digest: $digest, sourceSha: $sourceSha}' \
+            --arg channel "$channel" \
+            --arg lockHash "$lock_hash" \
+            --arg contentDigest "$content_digest" \
+            --arg promotedCandidate "$promoted_candidate" \
+            --arg promotionReceipt "$promotion_receipt" \
+            '{schemaVersion: 2, chart: $name, version: $version, digest: $digest, sourceSha: $sourceSha, channel: $channel, lockHash: $lockHash, contentDigest: $contentDigest}
+              + if $promotedCandidate != "" then {promotedFrom: {candidateId: $promotedCandidate, receiptHash: $promotionReceipt}} else {} end' \
             > chart-release.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -68,6 +68,16 @@ check "kubeproxy signature is verified by digest" grep -q 'inari-kubeproxy@\$KUB
 check "upgrade inputs are not interpolated into shell source" not_in 'upgrade-from-(server|console)-(ref|image)=\$\{\{' .github/workflows/e2e-candidate.yaml
 check "every caller grants first-attempt artifact reads" bash -c 'for f in .github/workflows/release-e2e.yaml .github/workflows/e2e-nightly.yaml .github/workflows/e2e-weekly.yaml .github/workflows/e2e-upgrade.yaml .github/workflows/e2e-candidate.yaml; do grep -q "^  actions: read" "$f" || exit 1; done'
 check "fresh-check chart hashes build package dependencies" grep -q '"dependency", "build"' scripts/rc-candidate.mjs
+check "scheduled modes skip only when the RC channel is inactive" grep -q 'RC channel inactive' .github/workflows/e2e-candidate.yaml
+check "scheduled resolution depends on the channel-state gate" grep -q 'needs: channel-state' .github/workflows/e2e-candidate.yaml
+check "final candidate-result artifact is always uploaded after resolution" grep -q 'rc-candidate-result-${{ github.run_id }}-${{ github.run_attempt }}' .github/workflows/e2e-candidate.yaml
+check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
+check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "console contract OpenAPI signature is verified by digest" grep -q 'CONTRACT_OPENAPI_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "agent installs the local digest-verified chart package" grep -q 'helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
+check "obsolete upgrade fallback and report importer comments are removed" not_in 'resolve-previous falls back|onExit imports|report \(hard rule' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 
 if (( failures > 0 )); then
   echo "$failures E2E RC policy check(s) failed" >&2

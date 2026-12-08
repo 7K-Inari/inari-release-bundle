@@ -81,6 +81,7 @@ jobs:
         with:
           version: v4.3.1
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+      - uses: mikefarah/yq@f2944b823f84906a127dbd29e4c2a3e60c4e550e # v4.54.3
 
       - name: Refresh active RC lock
         id: refresh

@@ -157,6 +157,9 @@ function makeIo(lock = makeLock(), overrides = {}) {
     async packageNormalizedChart(_ref, path) {
       return overrides.contentDigestByPath?.[path] || `content:${path}`;
     },
+    async verifyConsoleContract() {
+      if (overrides.contractDrift) throw new Error("snapshot drift");
+    },
     async readAgentChart(_ref) {
       return overrides.agentChart || {
         version: lock.agent.chartVersion,
@@ -335,6 +338,10 @@ describe("immutable candidate resolution", () => {
         /console server contract/,
       );
     }
+    await assert.rejects(
+      resolveCandidate({ channel: "rc", lock, bundleRef: SHA.bundle }, makeIo(lock, { contractDrift: true })),
+      /snapshot drift/,
+    );
   });
 
   it("fails on agent chart/image or recommendation mismatch", async () => {

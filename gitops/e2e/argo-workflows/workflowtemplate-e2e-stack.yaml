@@ -31,33 +31,28 @@
 # - W8: nightly mode gains a serialized Schemathesis fuzz leg AFTER the
 #   Ginkgo/Playwright outcomes. It pulls the OpenAPI OCI tag matching
 #   server-image, scopes writes to one run-owned tenant, and archives JUnit +
-#   replay artifacts. Fuzz never runs in release/edge/upgrade/smoke/weekly.
-# - W5 (upgrade leg, plan §10): mode=upgrade prepends a previous-stable phase
-#   — resolve-previous (latest stable chart release git tags + ghcr stable
-#   image tags) → env-prep-previous → upgrade-fixture (pre-upgrade data) →
+#   replay artifacts. Fuzz never runs in release/upgrade/smoke/weekly.
+# - W5 (upgrade leg, plan §10): mode=upgrade prepends an explicit
+#   previous-stable phase — resolve-previous validates the caller's exact
+#   chart/image baseline → env-prep-previous → upgrade-fixture →
 #   [upgrade-drill-pause] → the normal candidate env-prep → seed → suites
 #   re-run the GATE selection (taxonomy §3 upgrade stage row) →
 #   upgrade-assert proves the fixture survived. The taxonomy label "upgrade"
 #   is realized as this mode/stage, not per-spec labels (coordinator ruling
 #   2026-11-06 #1). Non-gating; the release-gating flip (a second submit in
-#   release-e2e.yaml) is a deliberate follow-up after ~2 weeks stable.
-#   Caveats:
-#   * No stable inari-server CHART release exists yet (edge OCI tags only) —
-#     resolve-previous falls back to the candidate chart ref for the server
-#     until the first inari-server-vX.Y.Z tag lands; the latest stable server
-#     IMAGE (3.0.0) predates the roles/membership APIs + the operator sunset,
-#     so the CronWorkflow ships suspended until the first post-sunset stable.
-#   * The agent is NOT downgraded (old agent charts lack the
-#     discovery.name/namespaceCreate knobs, inari-agent #88) — agent-ensure
-#     always installs the candidate.
+#   release-e2e.yaml) is a deliberate follow-up after ~2 weeks stable. No
+#   previous artifact is auto-resolved and no candidate fallback is allowed.
+#   The agent is NOT downgraded (old agent charts lack the
+#   discovery.name/namespaceCreate knobs, inari-agent #88) — agent-ensure
+#   always installs the candidate.
 #   * Migration semantics (goose v3, empirically verified against v3.29.0):
 #     an old binary treats a NEWER database as a no-op (Up() ignores applied
 #     versions absent from its FS), and failed migrations roll back
 #     transactionally — no dirty-flag poisoning of the shared env.
 #
 # Semaphore: one permit (ConfigMap e2e-env-lock, see semaphore-e2e-env-lock.yaml)
-# serializes ALL modes against the single env (plan §5.6). onExit imports every
-# report (hard rule 8/10; importer in the exit-handler template, W4).
+# serializes ALL modes against the single env (plan §5.6). onExit archives
+# portable candidate/JUnit/native evidence directly to S3 (hard rule 8/10).
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
@@ -125,6 +120,8 @@ spec:
       - name: kubeproxy-image-digest
         value: ""
       - name: openapi-digest
+        value: ""
+      - name: contract-openapi-digest
         value: ""
       - name: console-image-digest
         value: ""
@@ -472,13 +469,15 @@ spec:
             --arg chartdigest "{{workflow.parameters.agent-chart-digest}}" \
             --arg console "$CONSOLE_IMAGE" --arg consolesha "$CONSOLE_SRC_REF" \
             --arg consoledigest "{{workflow.parameters.console-image-digest}}" \
+            --arg contractdigest "{{workflow.parameters.contract-openapi-digest}}" \
             '.candidateId == $id and .channel == $channel and .componentChannel == "stable" and
              .lockHash == $lockhash and .bundle.sourceSha == $bundle and
              .server.version == $server and .server.sourceTag == ("v" + $server) and .server.sourceSha == $serversha and .server.imageDigest == $serverdigest and
              .agent.version == $agent and .agent.sourceTag == ("v" + $agent) and .agent.sourceSha == $agentsha and .agent.imageDigest == $agentdigest and
              .agent.chartVersion == $chart and .agent.chartDigest == $chartdigest and
              .console.version == $console and .console.sourceTag == ("v" + $console) and .console.sourceSha == $consolesha and .console.bundleDigest == $consoledigest and
-             (.console.serverContract | test($stable))' >/dev/null \
+             (.console.serverContract | test($stable)) and .console.serverContractOpenApiDigest == $contractdigest and
+             (.console.serverContractSourceSha | test("^[a-f0-9]{40}$"))' >/dev/null \
             || { echo "flattened parameters do not match candidate JSON" >&2; exit 1; }
           [ "$AGENT_IMAGE" = "{{workflow.parameters.agent-chart-version}}" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
           if [ "$MODE" = release ] || [ "$MODE" = upgrade ]; then
@@ -536,17 +535,9 @@ spec:
               key: e2e/{{workflow.uid}}/candidate.json
 
     # ------------------------------------------------------- resolve-previous
-    # Upgrade mode only: resolves the PREVIOUS stable artifact set.
-    #   chart ref  = latest stable release git tag (<chart>-vX.Y.Z; the chart
-    #                content at that tag is byte-identical to the published
-    #                OCI artifact, and git sources keep the env pointer's
-    #                ignoreDifferences untouched). Strict semver only — the
-    #                per-commit edge tags (<chart>-vX.Y.Z-<sha>) never match.
-    #   image tag  = appVersion of the chart at that tag (normalized: server/
-    #                console ghcr image tags are unprefixed).
-    # FALLBACK (inari-server today): no stable chart release exists yet —
-    # the chart ref falls back to charts-ref and the image to the latest
-    # stable ghcr tag. upgrade-from-*-image != auto overrides the image.
+    # Upgrade mode only: validates the explicit PREVIOUS stable artifact set.
+    # Chart refs are immutable stable tags or full commits and image versions
+    # are strict stable X.Y.Z. There is no latest/candidate/image fallback.
     # No k8s writes (e2e-runner is configmaps get/list/watch+create only).
     - name: resolve-previous
       activeDeadlineSeconds: 300
@@ -614,6 +605,8 @@ spec:
             value: "{{workflow.parameters.agent-image-digest}}"
           - name: OPENAPI_DIGEST
             value: "{{workflow.parameters.openapi-digest}}"
+          - name: CONTRACT_OPENAPI_DIGEST
+            value: "{{workflow.parameters.contract-openapi-digest}}"
         source: |
           set -eu
           COSIGN_VERSION=v3.1.4
@@ -635,6 +628,11 @@ spec:
           verify "ghcr.io/7k-inari/inari-ui-bundle@$CONSOLE_DIGEST" inari-ui
           verify "ghcr.io/7k-inari/inari-agent@$AGENT_DIGEST" inari-agent
           verify "ghcr.io/7k-inari/inari-server-openapi@$OPENAPI_DIGEST" inari-server
+          if [ "$CONTRACT_OPENAPI_DIGEST" = "$OPENAPI_DIGEST" ]; then
+            echo "contract OpenAPI digest equals runtime OpenAPI; signature already verified" | tee -a /artifacts/out/verify.log
+          else
+            verify "ghcr.io/7k-inari/inari-server-openapi@$CONTRACT_OPENAPI_DIGEST" inari-server
+          fi
       outputs:
         artifacts:
           - name: cosign-log
@@ -1319,8 +1317,9 @@ spec:
     # by ESO from the existing vault-internal ClusterSecretStore — the control
     # plane wrote it during the seed's registration exchange.
     #
-    # Chart source: the selected OCI chart version is resolved to its locked
-    # digest immediately before installation; no channel fallback is allowed.
+    # Chart source: pull the locked OCI manifest and Helm layer by digest,
+    # verify package metadata, and install that local package. No tag lookup or
+    # channel fallback is allowed on the execution path.
     - name: agent-ensure
       activeDeadlineSeconds: 900
       podSpecPatch: '{"serviceAccountName":"e2e-agent-ensure"}'
@@ -1369,15 +1368,27 @@ spec:
 
           [ "$AGENT_IMAGE" = "$AGENT_CHART_VERSION" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
           AGENT_TAG="v$AGENT_IMAGE"
-          VERSION_ARGS="--version $AGENT_CHART_VERSION"
+          echo "$AGENT_CHART_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' \
+            || { echo "agent chart digest must be sha256" >&2; exit 1; }
           token=$(curl -sf "https://ghcr.io/token?scope=repository:7k-inari/charts/inari-agent:pull" | jq -r .token)
-          actual_chart_digest=$(curl -sfI \
+          # Fetch the OCI manifest and its single Helm layer by immutable digest.
+          # Never resolve the version tag again on this execution path.
+          manifest=$(curl -sf \
             -H "Authorization: Bearer $token" \
-            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json" \
-            "https://ghcr.io/v2/7k-inari/charts/inari-agent/manifests/$AGENT_CHART_VERSION" \
-            | awk 'tolower($1) == "docker-content-digest:" {gsub("\r", "", $2); print $2}' | tail -1)
-          [ "$actual_chart_digest" = "$AGENT_CHART_DIGEST" ] \
-            || { echo "agent chart digest $actual_chart_digest does not match $AGENT_CHART_DIGEST" >&2; exit 1; }
+            -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+            "https://ghcr.io/v2/7k-inari/charts/inari-agent/manifests/$AGENT_CHART_DIGEST")
+          layer_digest=$(printf %s "$manifest" | jq -er '.layers | select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))')
+          curl -sfL -H "Authorization: Bearer $token" \
+            "https://ghcr.io/v2/7k-inari/charts/inari-agent/blobs/$layer_digest" \
+            -o /tmp/inari-agent-chart.tgz
+          echo "$layer_digest  /tmp/inari-agent-chart.tgz" | sha256sum -c -
+          helm show chart /tmp/inari-agent-chart.tgz > /tmp/inari-agent-Chart.yaml
+          package_version=$(awk '/^version:/ {print $2; exit}' /tmp/inari-agent-Chart.yaml)
+          package_app_version=$(awk '/^appVersion:/ {print $2; exit}' /tmp/inari-agent-Chart.yaml)
+          [ "$package_version" = "$AGENT_CHART_VERSION" ] \
+            || { echo "agent chart package version $package_version does not match $AGENT_CHART_VERSION" >&2; exit 1; }
+          [ "$package_app_version" = "$AGENT_TAG" ] \
+            || { echo "agent chart package appVersion $package_app_version does not match $AGENT_TAG" >&2; exit 1; }
 
           # Stale persisted-registration hazard (live-verified 2026-11-06):
           # the agent persists its registration (incl. the secret-delivery
@@ -1439,8 +1450,8 @@ spec:
             remotePath: inari/clusters/${CLUSTER_ID#cluster:}/oidc-client-secret
           AGENTVALUES
           echo "== helm upgrade --install inari-agent-e2e (image $AGENT_TAG@$AGENT_DIGEST, chart $AGENT_CHART_VERSION@$AGENT_CHART_DIGEST)"
-          helm upgrade --install inari-agent-e2e oci://ghcr.io/7k-inari/charts/inari-agent \
-            --namespace inari-e2e $VERSION_ARGS \
+          helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz \
+            --namespace inari-e2e \
             -f /tmp/agent-values.yaml
           kubectl rollout status deployment/inari-agent -n inari-e2e-agent --timeout=600s
           kubectl -n inari-e2e-agent get pods -l app.kubernetes.io/name=inari-agent -o json \
@@ -1451,7 +1462,7 @@ spec:
 
     # -------------------------------------------------------- chainsaw-verify
     # Declarative cluster-state assertions (PR #108). release/smoke: the smoke
-    # set; edge/nightly: the whole bootstrap dir (all smoke+p0). The dr/ set
+    # set; nightly: the whole bootstrap dir (all smoke+p0). The dr/ set
     # never runs here — it asserts restored content and fails on a fresh env
     # by design.
     - name: chainsaw-verify

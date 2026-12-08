@@ -2,7 +2,7 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -212,6 +212,14 @@ async function verifyStableRelease(name, repository, component, io) {
   return release;
 }
 
+async function verifyConsoleContract(selection, io) {
+  try {
+    await io.verifyConsoleContract(selection.console);
+  } catch (error) {
+    throw new Error(`console server contract snapshot verification failed: ${error.message}`);
+  }
+}
+
 async function verifyAgentChart(selection, io) {
   const ref = `ghcr.io/7k-inari/charts/inari-agent@${selection.agent.chartDigest}`;
   let chart;
@@ -290,6 +298,7 @@ export async function selectionFromVersions(versions, io) {
     const [componentName, key] = field.split(".");
     selection[componentName][key] = await io.resolveDigest(ref);
   }
+  await verifyConsoleContract(selection, io);
   await verifyAgentChart(selection, io);
   return validateLock(selection);
 }
@@ -582,6 +591,7 @@ export async function resolveCandidate(input, io) {
       `console server contract ${uiPackage.inariServerSpecVersion} does not match locked ${selection.console.serverContractVersion}`,
     );
   }
+  await verifyConsoleContract(selection, io);
 
   for (const path of CHART_PATHS) {
     const name = basename(path);
@@ -705,8 +715,8 @@ export function normalizeChartYaml(text) {
 }
 
 function makeIo(bundleRoot) {
-  const run = async (command, args) => {
-    const { stdout } = await execFile(command, args, { maxBuffer: 16 * 1024 * 1024 });
+  const run = async (command, args, options = {}) => {
+    const { stdout } = await execFile(command, args, { maxBuffer: 16 * 1024 * 1024, ...options });
     return stdout.trim();
   };
   const resolveSourceTag = async (repository, tag) => {
@@ -734,6 +744,14 @@ function makeIo(bundleRoot) {
       // Match the real publisher before hashing either package. Dependencies
       // are functional content and therefore remain in the normalized digest.
       await run("helm", ["dependency", "build", chartDirectory]);
+      // Git archive and dependency downloads otherwise leak commit/current
+      // timestamps into Helm's tar entries. Normalize metadata before hashing
+      // so identical immutable content is reproducible across attempts and
+      // RC/stable commits.
+      const epoch = new Date(0);
+      const entries = await readdir(chartDirectory, { recursive: true });
+      for (const entry of entries) await utimes(join(chartDirectory, entry), epoch, epoch);
+      await utimes(chartDirectory, epoch, epoch);
       const packages = join(directory, "packages");
       await mkdir(packages);
       await run("helm", ["package", chartDirectory, "--destination", packages]);
@@ -778,6 +796,32 @@ function makeIo(bundleRoot) {
         await run("git", ["clone", "--quiet", "--filter=blob:none", "--no-checkout", REPOSITORIES.console, directory]);
         const text = await run("git", ["-C", directory, "show", `${sha}:package.json`]);
         return JSON.parse(text);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+    async verifyConsoleContract(consoleSelection) {
+      const directory = await mkdtemp(join(tmpdir(), "inari-rc-contract-"));
+      try {
+        const ui = join(directory, "ui");
+        const artifact = join(directory, "artifact");
+        await run("git", ["clone", "--quiet", "--filter=blob:none", "--no-checkout", REPOSITORIES.console, ui]);
+        await run("git", ["-C", ui, "checkout", "--quiet", consoleSelection.sourceSha]);
+        await mkdir(artifact);
+        const ref = `ghcr.io/7k-inari/inari-server-openapi@${consoleSelection.serverContractOpenApiDigest}`;
+        await run("oras", ["pull", ref, "--output", artifact]);
+        let spec = join(artifact, "dist/openapi.yaml");
+        try {
+          await readFile(spec);
+        } catch {
+          spec = join(artifact, "openapi.yaml");
+          await readFile(spec);
+        }
+        // Reuse the UI's own snapshot/path drift gate, but feed it the exact
+        // digest-pulled artifact rather than allowing a mutable tag lookup.
+        await run("sh", [join(ui, "scripts/check-api-drift.sh")], {
+          env: { ...process.env, DRIFT_SPEC_FILE: spec },
+        });
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
@@ -949,7 +993,32 @@ async function main() {
     console.log(`receipt-hash=${receipt.receiptHash}`);
     return;
   }
-  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|promote|resolve} [options]");
+  if (command === "result") {
+    const candidatePath = args.candidate || "candidate.json";
+    const bytes = await readFile(candidatePath);
+    const candidate = JSON.parse(bytes.toString("utf8"));
+    const result = createCandidateResult(candidate, {
+      conclusion: process.env.RESULT_CONCLUSION || "failure",
+      integration: process.env.RESULT_INTEGRATION || "failure",
+      argoName: process.env.ARGO_NAME || "",
+      argoUid: process.env.ARGO_UID || "",
+      s3Prefix: process.env.ARGO_UID ? `e2e/${process.env.ARGO_UID}/` : "",
+      evidenceHashes: { "candidate.json": sha256(bytes) },
+    });
+    const output = args.output || "candidate-result.json";
+    await writeFile(output, `${canonicalJson(result)}\n`);
+    console.log(`candidate-result-file=${output}`);
+    return;
+  }
+  if (command === "digest") {
+    const chartPath = args["chart-path"];
+    if (!CHART_PATHS.includes(chartPath)) throw new Error(`digest chart-path must be one of ${CHART_PATHS.join(", ")}`);
+    const bundleRef = args["bundle-ref"] || await io.currentRef();
+    if (!SHA.test(bundleRef)) throw new Error("digest requires a full bundle commit");
+    console.log(await io.packageNormalizedChart(bundleRef, chartPath));
+    return;
+  }
+  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|promote|result|digest|resolve} [options]");
   const channel = args.channel || "rc";
   const promotionReceipt = args["promotion-receipt"]
     ? JSON.parse(await readFile(args["promotion-receipt"], "utf8"))

@@ -66,7 +66,36 @@ permissions:
   pull-requests: write
 
 jobs:
+  channel-state:
+    runs-on: ubuntu-latest
+    outputs:
+      active: ${{ steps.check.outputs.active }}
+    steps:
+      - if: inputs.mode == 'nightly' || inputs.mode == 'weekly' || inputs.mode == 'upgrade'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+      - name: Check scheduled RC channel
+        id: check
+        env:
+          MODE: ${{ inputs.mode }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          active=true
+          case "$MODE" in
+            nightly|weekly|upgrade)
+              if [ "$CHANNEL" = rc ] && ! jq -e '.prerelease == true' release-please-config.json >/dev/null; then
+                active=false
+                echo "RC channel inactive; skipping scheduled candidate resolution and Argo"
+              fi
+              ;;
+          esac
+          echo "active=$active" >> "$GITHUB_OUTPUT"
+
   resolve:
+    needs: channel-state
+    if: needs.channel-state.outputs.active == 'true'
     runs-on: ubuntu-latest
     outputs:
       candidate-id: ${{ steps.candidate.outputs.candidate-id }}
@@ -90,6 +119,7 @@ jobs:
       console-sha: ${{ steps.candidate.outputs.console-sha }}
       console-tag: ${{ steps.candidate.outputs.console-tag }}
       console-digest: ${{ steps.candidate.outputs.console-digest }}
+      contract-openapi-digest: ${{ steps.candidate.outputs.contract-openapi-digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -127,6 +157,9 @@ jobs:
         with:
           version: v4.3.1
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+      # The locked console source's own check-api-drift.sh uses yq. The resolver
+      # feeds that gate a digest-pulled contract artifact via DRIFT_SPEC_FILE.
+      - uses: mikefarah/yq@f2944b823f84906a127dbd29e4c2a3e60c4e550e # v4.54.3
       - name: Resolve and record one immutable candidate
         id: candidate
         env:
@@ -188,6 +221,7 @@ jobs:
             echo "console-sha=$(jq -r .console.sourceSha candidate.json)"
             echo "console-tag=$(jq -r .console.sourceTag candidate.json)"
             echo "console-digest=$(jq -r .console.bundleDigest candidate.json)"
+            echo "contract-openapi-digest=$(jq -r .console.serverContractOpenApiDigest candidate.json)"
             echo "candidate-json=$(jq -c . candidate.json)"
             echo "candidate-markdown<<EOF"
             cat candidate.md
@@ -219,6 +253,9 @@ jobs:
 
   submit:
     needs: resolve
+    outputs:
+      wf-name: ${{ steps.submit.outputs.wf-name }}
+      wf-uid: ${{ steps.submit.outputs.wf-uid }}
     runs-on: ubuntu-latest
     timeout-minutes: 185
     env:
@@ -247,6 +284,7 @@ jobs:
       CONSOLE_SHA: ${{ needs.resolve.outputs.console-sha }}
       CONSOLE_TAG: ${{ needs.resolve.outputs.console-tag }}
       CONSOLE_DIGEST: ${{ needs.resolve.outputs.console-digest }}
+      CONTRACT_OPENAPI_DIGEST: ${{ needs.resolve.outputs.contract-openapi-digest }}
       UPGRADE_FROM_SERVER_REF: ${{ inputs.upgrade-from-server-ref }}
       UPGRADE_FROM_CONSOLE_REF: ${{ inputs.upgrade-from-console-ref }}
       UPGRADE_FROM_SERVER_IMAGE: ${{ inputs.upgrade-from-server-image }}
@@ -294,6 +332,7 @@ jobs:
             -p "server-image-digest=$SERVER_DIGEST"
             -p "kubeproxy-image-digest=$KUBEPROXY_DIGEST"
             -p "openapi-digest=$OPENAPI_DIGEST"
+            -p "contract-openapi-digest=$CONTRACT_OPENAPI_DIGEST"
             -p "agent-image=$AGENT_VERSION"
             -p "agent-src-ref=$AGENT_SHA"
             -p "agent-src-tag=$AGENT_TAG"
@@ -367,12 +406,50 @@ jobs:
           $result — \`$CANDIDATE_ID\`
           - Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF (UID \`$WF_UID\`)
           - S3 evidence: \`e2e/$WF_UID/\`
+          - Actions artifacts: \`rc-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\` and \`rc-candidate-result-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\`
           - Bundle SHA: \`$BUNDLE_SHA\`"
       - name: Candidate gate result
         if: always() && steps.submit.outputs.wf-name != ''
         env:
           RC: ${{ steps.wait.outputs.rc }}
         run: exit "${RC:-1}"
+
+  result:
+    needs: [channel-state, resolve, server-integration, submit]
+    if: always() && needs.channel-state.outputs.active == 'true' && needs.resolve.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.bundle-sha }}
+      - name: Write immutable candidate result
+        id: result
+        env:
+          CANDIDATE_JSON: ${{ needs.resolve.outputs.candidate-json }}
+          SUBMIT_RESULT: ${{ needs.submit.result }}
+          INTEGRATION_RESULT: ${{ needs.server-integration.result }}
+          RUN_INTEGRATION: ${{ inputs.run-integration }}
+          ARGO_NAME: ${{ needs.submit.outputs.wf-name }}
+          ARGO_UID: ${{ needs.submit.outputs.wf-uid }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$CANDIDATE_JSON" > candidate.json
+          integration=skipped
+          if [ "$RUN_INTEGRATION" = true ]; then integration=$INTEGRATION_RESULT; fi
+          conclusion=failure
+          if [ "$SUBMIT_RESULT" = success ] && { [ "$integration" = success ] || [ "$integration" = skipped ]; }; then
+            conclusion=success
+          fi
+          RESULT_CONCLUSION=$conclusion RESULT_INTEGRATION=$integration \
+            scripts/rc-candidate.sh result --candidate candidate.json --output candidate-result.json
+          jq -r '"### Candidate result", "", "- Conclusion: **\(.conclusion)**", "- Candidate ID: `\(.candidateId)`", "- Lock hash: `\(.lockHash)`", "- Head SHA: `\(.headSha)`", "- Argo workflow: `\(.argo.name)`", "- Argo UID: `\(.argo.uid)`", "- S3 prefix: `\(.argo.s3Prefix)`"' \
+            candidate-result.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: rc-candidate-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate-result.json
+          if-no-files-found: error
 
   kubectl-tunnel:
     if: inputs.run-tunnel
