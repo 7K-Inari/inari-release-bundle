@@ -1475,6 +1475,10 @@ spec:
           # control plane poisons every later run. agent-ensure issues a
           # fresh token per run anyway, so force re-registration.
           kubectl -n inari-e2e-agent delete configmap inari-agent-registration --ignore-not-found
+          # HA(d2/d3) changes the replica count directly. Restore the chart's
+          # single replica before Helm; an interrupted HA spec can otherwise
+          # leave a different value owned by the scale subresource.
+          kubectl -n inari-e2e-agent scale deployment/inari-agent --replicas=1
           # HA(d3) enables --leader-elect directly on the existing Deployment.
           # Restore the chart's declarative args before Helm so that test-only
           # field ownership cannot conflict with the immutable chart package.
