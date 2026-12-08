@@ -7,6 +7,27 @@ package suite
 
 import "testing"
 
+func TestHAEnabledAcceptsArgoBoolean(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "1", want: true},
+		{value: "true", want: true},
+		{value: " TRUE ", want: true},
+		{value: "0", want: false},
+		{value: "false", want: false},
+		{value: "", want: false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("E2E_HA", tc.value)
+			if got := haEnabled(); got != tc.want {
+				t.Fatalf("haEnabled() with E2E_HA=%q = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeHandoffDefaultsAgentNamespace(t *testing.T) {
 	// Kind file handoffs and pre-agent_namespace ConfigMaps carry no
 	// agent_namespace: the default keeps the historical kind behavior

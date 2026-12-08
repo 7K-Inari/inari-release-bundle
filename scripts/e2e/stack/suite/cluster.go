@@ -34,13 +34,15 @@ func AssertClusterActive(t TB, e *Env) {
 
 // AssertESOAgentClientSecret: ESO sets Ready=True on the ExternalSecret once
 // the Vault read + projection succeeds — an event-driven wait, not a blind
-// poll. The projected secret must match the Keycloak client secret. The
+// poll. Registration delivery can include Keycloak/Vault/ESO cold starts and
+// the agent's bounded in-process wait, so this uses the same 10m budget as
+// agent-ensure. The projected secret must match the Keycloak client secret. The
 // namespace is the handoff's agent_namespace (inari-system on kind,
 // inari-e2e-agent on the live env) — never hardcoded.
 func AssertESOAgentClientSecret(t TB, e *Env) {
 	t.Helper()
 	require.NoError(t, kube.WaitCondition(e.AgentNamespace, "condition=Ready",
-		"120s", "externalsecret/inari-agent-oidc-client"),
+		"600s", "externalsecret/inari-agent-oidc-client"),
 		"ESO never projected inari-agent-oidc-client in "+e.AgentNamespace)
 	secB64, err := kube.Kubectl("-n", e.AgentNamespace, "get", "secret",
 		"inari-agent-oidc-client", "-o", "jsonpath={.data.client-secret}")

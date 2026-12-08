@@ -50,6 +50,8 @@ check "E2E template index is digest-pinned" grep -Eq 'indexRef: ghcr.io/7k-inari
 check "API schema export creates its output directory" grep -q 'mkdir -p /srv/dist /srv/e2e /artifacts/out' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent chart download retries only its immutable blob" grep -q 'for attempt in 1 2 3 4' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent checksum strips the OCI digest algorithm prefix" grep -Fq 'layer_sha=${layer_digest#sha256:}' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "agent ESO assertion allows the cold-start budget" grep -Fq '"600s", "externalsecret/inari-agent-oidc-client"' scripts/e2e/stack/suite/cluster.go
+check "suite accepts the Argo HA boolean" grep -Fq 'case "1", "true":' scripts/e2e/stack/suite/env.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
