@@ -78,6 +78,28 @@ jobs:
             scripts/e2e/ui/quarantine-issues.test.mjs \
             scripts/e2e/chaos/reporter.test.mjs
 
+      - name: k6 load scenario inspection
+        # Static init/options validation only: inspect never invokes a scenario's
+        # default function. Dummy contract values satisfy common.js, ro mounts
+        # protect the checkout, and no network proves this cannot hit a live env.
+        run: |
+          for scenario in permissions-cache login-storm provisioning-outbox; do
+            docker run --rm --network none \
+              -v "$PWD:/work:ro" -w /work/scripts/e2e/load \
+              -e E2E_BASE_DOMAIN=e2e.invalid \
+              -e E2E_KC_URL=https://auth.e2e.invalid \
+              -e E2E_TENANT_SLUG=e2e-org \
+              -e E2E_RUN_ID=ci-inspect \
+              -e E2E_SCENARIO="$scenario" \
+              -e E2E_PASSWORD=inspect-only \
+              -e E2E_OPERATOR_PASSWORD=inspect-only \
+              -e E2E_EDITOR_PASSWORD=inspect-only \
+              -e E2E_VIEWER_PASSWORD=inspect-only \
+              -e E2E_MEMBER_PASSWORD=inspect-only \
+              grafana/k6@sha256:ae824aa6906ce242156163462367cbcba7065efc2d365969ae41b282f1acc9f5 \
+              inspect --include-system-env-vars "$scenario.js" >/dev/null
+          done
+
       - name: Set up Go (e2e seed)
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
