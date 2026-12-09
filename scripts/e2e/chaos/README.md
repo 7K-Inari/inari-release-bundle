@@ -7,7 +7,7 @@ Five bounded resilience scenarios run inside the existing `e2e-stack` weekly wor
 - **Install:** `7k-app-of-apps/apps/7kgroup/litmuschaos.yaml`, official `litmus-core` chart **3.31.1**, operator/runner **3.31.0**, `operatorMode=namespaced`, destination `inari-e2e`. The GitOps acceptance checks all three CRDs Established and confirms no chart ClusterRole/Binding.
 - **Tests:** this directory and `gitops/e2e/argo-workflows/`. Vendored fault definitions come from official `chaos-charts` tag **3.31.0**. The network helper is pinned to `gaiadocker/iproute2@sha256:d0cd5819fbeaf2e7501dcb223bb5bad4fda7c1e76ff9877baba6e559c70b6d1e`.
 - **Container runtime:** network faults use RKE2's CRI v1 socket at `/run/k3s/containerd/containerd.sock`, in both the experiment defaults and engine overrides. The generic `/run/containerd/containerd.sock` endpoint on these nodes does not register `runtime.v1.RuntimeService`; the install chart has no socket values knob.
-- **Isolation:** the driver requires exactly namespace `inari-e2e`, domain `inari-e2e.7kgroup.org`, and Keycloak `https://auth-e2e.7kgroup.org`. It resolves exact Ready pod names and renders both `spec.selectors.pods` and `TARGET_PODS`. `chaos-rbac.yaml` contains namespaced Roles only and no Secret access.
+- **Isolation:** the driver requires exactly namespace `inari-e2e`, domain `inari-e2e.7kgroup.org`, and Keycloak `https://auth-e2e.7kgroup.org`. It resolves exact Ready pod names and renders both `spec.selectors.pods` and `TARGET_PODS`. A separate evidence snapshot records each pod's name, UID, node, and target container. `nats-outage` refuses injection unless its three Ready targets cover `k8s-worker-1`, `k8s-worker-2`, and `k8s-worker-3` exactly once. `chaos-rbac.yaml` contains namespaced Roles only and no Secret access.
 
 ## Prerequisites
 
@@ -45,14 +45,20 @@ Run the negative control only by direct expert submission with a complete immuta
 
 The whole workflow holds `e2e-env-lock` from `resolve` through chaos cleanup and `onExit`. A contending workflow therefore remains pending while a fault is active. Do not run a second chaos submission to “speed up” acceptance.
 
+The chaos init container clones the candidate's exact `charts-ref` and builds the driver from that commit. A fix merged after an RC cannot be validated by that older RC; select only a reviewed immutable candidate whose bundle source SHA contains the change under test. Never substitute a main, edge, PR, or inline-driver source for acceptance.
+
 ## JUnit and evidence
 
 Each leg writes:
 
 - `e2e/<workflow-uid>/chaos/<scenario>/junit.xml` — testsuite `chaos.<scenario>`;
-- `e2e/<workflow-uid>/chaos/<scenario>/evidence/` — rendered engines/experiments, exact target snapshots, raw ChaosResult JSON, live engine JSON, available runner logs, domain-probe JSON, driver report, and raw Playwright JUnit/HTML/results.
+- `e2e/<workflow-uid>/chaos/<scenario>/evidence/` — rendered engines/experiments, exact target snapshots, distinct running/terminal ChaosResult JSON, live engine JSON, sanitized helper status, runner/helper logs, domain-probe JSON, driver report, and raw Playwright JUnit/HTML/results.
 
-JUnit testcases independently cover baseline, native phase/verdict, native `probeSuccessPercentage`, browser checks, scenario invariants, cleanup/leak checks, and recovery. The score testcase is named `resilience score = <value>%` (prefixed by engine where needed). It is the unchanged Litmus score, not a weighted score. A native 100% cannot hide a failed independent check.
+Target evidence uses `target-<engine>.json`: the legacy `pods` array remains a sorted name list, while `targets` contains `{pod,uid,node,container}` objects. `results/<engine>-running.json` retains the snapshot that released during-fault checks and `results/<engine>.json` is terminal. `lifecycle-<engine>.json` records each target's `injected`, `reverted`, and derived `state`. `helpers/<engine>.json` maps actual helpers to targets/nodes and records phase/conditions, container image/imageID/state, allowlisted target/runtime/socket values, and the socket hostPath; arbitrary environment values and Secrets are not collected. Evidence read/write failures are explicit driver failures.
+
+For network faults, a start-of-test Running phase is not injection. Every target must be `injected` in the running snapshot and `reverted` in terminal annotations or `status.history.targets`. Derived states distinguish `not-injected`, `injection-error`, `revert-error`, and `complete`; missing, duplicate, conflicting, unknown, or unexpected targets fail closed. Positive scenarios require native Completed/Pass and 100%; the manual negative control retains its intentional native failure semantics but still requires complete per-target injection/revert.
+
+JUnit testcases independently cover baseline, native phase/verdict, each target's lifecycle, helper coverage, native `probeSuccessPercentage`, browser checks, scenario invariants, cleanup/leak checks, target identity/readiness after recovery, and domain/browser recovery. The score testcase is named `resilience score = <value>%` (prefixed by engine where needed). It is the unchanged Litmus score, not a weighted score. A native 100% cannot hide a failed target or independent check.
 
 The existing `onExit` handler archives all optional chaos wrappers, raw Playwright XML, candidate JSON, and a run manifest to S3, including failed/aborted runs.
 
