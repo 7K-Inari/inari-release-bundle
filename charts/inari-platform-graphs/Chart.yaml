@@ -25,4 +25,4 @@ maintainers:
 
 annotations:
   inari.io/release-channel: "rc"
-  inari.io/candidate-lock-hash: "sha256:9e683e7b44f494267d986af5b80b62bf7a0c3cfac95e6015855db068497f9292"
+  inari.io/candidate-lock-hash: "sha256:ce7ef95a7bed50758c7863ffcf9d396a8dd4666fcb29686180e0bafd7a9e7214"
