@@ -125,6 +125,8 @@ check "resolver fetches unnamed Helm OCI layers by digest" grep -q '"blob", "fet
 check "agent installs the local digest-verified chart package" grep -q 'helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
+check "merged release detection uses the Actions token for label mutations" grep -Fq 'token: ${{ secrets.GITHUB_TOKEN }}' .github/workflows/release.yaml
+check "Release PR maintenance retains the event-capable token" grep -Fq 'token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}' .github/workflows/release-please.yml
 check "candidate result waits for the optional tunnel leg" grep -q 'needs: \[channel-state, resolve, server-integration, submit, kubectl-tunnel\]' .github/workflows/e2e-candidate.yaml
 check "candidate result includes the tunnel outcome" grep -q 'tunnel=\$TUNNEL_RESULT' .github/workflows/e2e-candidate.yaml
 check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\{\{workflow\.parameters\.upgrade-from-(server|console)-ref\}\}"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
