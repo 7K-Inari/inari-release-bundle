@@ -98,6 +98,21 @@ func (f *fakeResetOps) ValidateRecovered(context.Context, ResetState) error {
 	return f.fail("validate-recovered")
 }
 
+type rollbackContextOps struct {
+	*fakeResetOps
+	contextErrs []error
+}
+
+func (f *rollbackContextOps) SetPlugins(ctx context.Context, plugins []BarmanPlugin) error {
+	f.contextErrs = append(f.contextErrs, ctx.Err())
+	return f.fakeResetOps.SetPlugins(ctx, plugins)
+}
+
+func (f *rollbackContextOps) Unquiesce(ctx context.Context, state QuiesceState) error {
+	f.contextErrs = append(f.contextErrs, ctx.Err())
+	return f.fakeResetOps.Unquiesce(ctx, state)
+}
+
 func testConfig(t *testing.T) Config {
 	env := validResetEnv()
 	cfg, err := loadConfig(envFor(env))
@@ -166,6 +181,25 @@ func TestPreDeletionFailuresNeverDeleteAndRestoreQuiesce(t *testing.T) {
 				t.Fatal("failure was not recorded")
 			}
 		})
+	}
+}
+
+func TestPreDeletionRollbackSurvivesCancellation(t *testing.T) {
+	cfg := testConfig(t)
+	ops := &rollbackContextOps{fakeResetOps: newFakeResetOps()}
+	ops.failAt = "marker"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := executeRecover(ctx, cfg, ops, &Report{RunID: cfg.RunID}); err == nil {
+		t.Fatal("expected marker failure")
+	}
+	if len(ops.contextErrs) != 2 {
+		t.Fatalf("rollback did not restore plugins and quiesce: %v", ops.calls)
+	}
+	for _, err := range ops.contextErrs {
+		if err != nil {
+			t.Fatalf("rollback inherited canceled operation context: %v", err)
+		}
 	}
 }
 

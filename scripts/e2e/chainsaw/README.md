@@ -29,7 +29,9 @@ the validated current Backup UID. It also requires creation-time plugins to be
 absent. A fresh bootstrap is healthy without any restore, so smoke-only proof
 cannot detect a no-op restore. The workflow supplies non-secret runtime values
 in `dr-values.yaml`; the legacy `dr-drill.sh` logical-dump path does not supply
-those CNPG physical-restore identities.
+those CNPG physical-restore identities. Before client restart, the reset driver
+also asserts the restored OpenFGA `store` row directly in PostgreSQL; the later
+API assertion cannot be satisfied merely by inari-server's startup bootstrap.
 
 The `dr` set is deliberately **not** in the `smoke` set: PostSync hooks must
 never select it (it would fail on a fresh install where nothing was

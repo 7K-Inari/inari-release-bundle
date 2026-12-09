@@ -37,7 +37,7 @@ func realMain(getenv func(string) string, stdout io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ops := NewKubeOps(cfg, ExecRunner{Stdout: stdout})
+	ops := NewKubeOps(cfg, ExecRunner{})
 	switch cfg.Mode {
 	case "recover":
 		err = executeRecover(ctx, cfg, ops, report)

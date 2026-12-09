@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -20,19 +19,16 @@ type CommandRunner interface {
 	Run(context.Context, string, string, ...string) (string, string, error)
 }
 
-type ExecRunner struct {
-	Stdout io.Writer
-}
+type ExecRunner struct{}
 
-func (r ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) (string, string, error) {
+func (ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
+	// Kubernetes objects can embed credentials in Helm values or status. Capture
+	// stdout for parsing instead of mirroring raw objects into archived pod logs.
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if r.Stdout != nil {
-		cmd.Stdout = io.MultiWriter(&stdout, r.Stdout)
-	}
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err
 }
@@ -176,6 +172,16 @@ func validateHealthyCluster(object map[string]any) error {
 	return nil
 }
 
+func validatePlatformApplication(application map[string]any) error {
+	if !boolAt(application, "spec", "syncPolicy", "automated", "selfHeal") {
+		return fmt.Errorf("platform Application automated.selfHeal must be true")
+	}
+	if status := stringAt(application, "status", "sync", "status"); status != "Synced" {
+		return fmt.Errorf("platform Application sync status %q does not prove the live recovery-only bootstrap matches Git", status)
+	}
+	return nil
+}
+
 func (k *KubeOps) pvcUIDs(ctx context.Context) (map[string]string, error) {
 	list, err := k.get(ctx, k.cfg.Namespace, "pvc", "")
 	if err != nil {
@@ -210,8 +216,8 @@ func (k *KubeOps) ValidateSource(ctx context.Context) (SourceState, error) {
 	if err != nil {
 		return source, err
 	}
-	if !boolAt(application, "spec", "syncPolicy", "automated", "selfHeal") {
-		return source, fmt.Errorf("platform Application automated.selfHeal must be true")
+	if err := validatePlatformApplication(application); err != nil {
+		return source, err
 	}
 	cluster, err := k.get(ctx, k.cfg.Namespace, "cluster", resetClusterName)
 	if err != nil {
@@ -476,7 +482,7 @@ func (k *KubeOps) SetPlugins(ctx context.Context, plugins []BarmanPlugin) error 
 		if plugin.Name != barmanPluginName || !plugin.IsWALArchiver || plugin.BarmanObjectName != resetObjectStore || plugin.ServerName == "" {
 			return fmt.Errorf("invalid plugin configuration: %+v", plugin)
 		}
-		manifest += "\n    - name: " + barmanPluginName + "\n      isWALArchiver: true\n      parameters:\n        barmanObjectName: " + resetObjectStore + "\n        serverName: " + plugin.ServerName + "\n"
+		manifest += "\n    - name: " + barmanPluginName + "\n      isWALArchiver: true\n      parameters:\n        barmanObjectName: " + resetObjectStore + "\n        serverName: " + strconv.Quote(plugin.ServerName) + "\n"
 	}
 	_, err := k.kubectl(ctx, k.cfg.Namespace, manifest, "apply", "--server-side", "--field-manager="+resetFieldManager, "--force-conflicts", "-f", "-")
 	return err
@@ -579,8 +585,8 @@ func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, e
 	if err != nil {
 		return false, err
 	}
-	if !boolAt(application, "spec", "syncPolicy", "automated", "selfHeal") {
-		return false, fmt.Errorf("platform Application automated.selfHeal changed before deletion")
+	if err := validatePlatformApplication(application); err != nil {
+		return false, fmt.Errorf("platform Application guards changed before deletion: %w", err)
 	}
 	if err := k.validateCurrentBackup(ctx, k.currentBackup); err != nil {
 		return false, err
@@ -615,7 +621,11 @@ func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, e
 		if time.Now().After(deadline) {
 			return true, fmt.Errorf("source Cluster UID did not disappear")
 		}
-		time.Sleep(k.pollInterval)
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case <-time.After(k.pollInterval):
+		}
 	}
 	for name, oldUID := range source.PVCUIDs {
 		pvc, err := k.get(ctx, k.cfg.Namespace, "pvc", name)
@@ -642,6 +652,13 @@ func (k *KubeOps) WaitRecovery(ctx context.Context, source SourceState, backup B
 					return RestoreState{}, err
 				}
 				if err := validateHealthyCluster(cluster); err == nil {
+					application, err := k.get(ctx, "argocd", "application", "inari-e2e-platform-config")
+					if err != nil {
+						return RestoreState{}, err
+					}
+					if err := validatePlatformApplication(application); err != nil {
+						return RestoreState{}, err
+					}
 					currentBackup, err := k.get(ctx, k.cfg.Namespace, "backup", resetBackupName)
 					if err != nil {
 						return RestoreState{}, err
@@ -701,10 +718,26 @@ func (k *KubeOps) VerifyDirectContent(ctx context.Context, marker Marker, restor
 	if strings.TrimSpace(realmRaw) != "1" {
 		return fmt.Errorf("expected exactly one restored Keycloak realm row, got %q", strings.TrimSpace(realmRaw))
 	}
+	// inari-server bootstraps an empty inari OpenFGA store on startup. Prove the
+	// physical store row survived recovery before RecycleClients can recreate it.
+	storeRaw, err := k.psql(ctx, "openfga", "SELECT count(*) FROM store WHERE name='inari';")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(storeRaw) != "1" {
+		return fmt.Errorf("expected exactly one restored OpenFGA store row, got %q", strings.TrimSpace(storeRaw))
+	}
 	return nil
 }
 
 func (k *KubeOps) ValidateRecovered(ctx context.Context, state ResetState) error {
+	application, err := k.get(ctx, "argocd", "application", "inari-e2e-platform-config")
+	if err != nil {
+		return err
+	}
+	if err := validatePlatformApplication(application); err != nil {
+		return err
+	}
 	cluster, err := k.get(ctx, k.cfg.Namespace, "cluster", resetClusterName)
 	if err != nil {
 		return err

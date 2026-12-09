@@ -108,6 +108,33 @@ func TestResetWorkflowCoordinatesSourceLockDRAndEvidence(t *testing.T) {
 	}
 }
 
+func TestSmokeStepsUseExistingRunnerIdentity(t *testing.T) {
+	workflow := resetRepoFile(t, "gitops", "e2e", "argo-workflows", "workflowtemplate-e2e-nightly-reset.yaml")
+	sections := strings.Split(workflow, "\n    - name: ")
+	for _, name := range []string{"chainsaw-smoke", "ginkgo-smoke", "playwright-smoke"} {
+		found := false
+		for _, section := range sections {
+			if !strings.HasPrefix(section, name+"\n") {
+				continue
+			}
+			found = true
+			if !strings.Contains(section, `podSpecPatch: '{"serviceAccountName":"e2e-runner"}'`) {
+				t.Errorf("%s must not inherit the destructive reset identity", name)
+			}
+		}
+		if !found {
+			t.Errorf("workflow template %s is missing", name)
+		}
+	}
+}
+
+func TestDriverDoesNotEchoRawKubernetesObjectsIntoArchivedLogs(t *testing.T) {
+	driver := resetRepoFile(t, "scripts", "e2e", "reset", "kubernetes.go")
+	if strings.Contains(driver, "io.MultiWriter") {
+		t.Fatal("raw kubectl stdout must be captured for parsing, not mirrored into archived logs")
+	}
+}
+
 func TestResetRemainsSuspendedAndNamespaced(t *testing.T) {
 	cron := resetRepoFile(t, "gitops", "e2e", "argo-workflows", "cronworkflow-nightly-reset.yaml")
 	if !regexp.MustCompile(`(?m)^\s+suspend: true$`).MatchString(cron) {

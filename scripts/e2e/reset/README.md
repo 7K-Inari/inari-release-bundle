@@ -47,7 +47,7 @@ timestamp-inconsistent Backups never authorize deletion.
 ## Ordered lifecycle
 
 ```text
-validate source/selfHeal/consent
+validate synced Git/source/selfHeal/consent
   -> quiesce application writers
   -> commit marker
   -> ensure source archiving
@@ -56,9 +56,9 @@ validate source/selfHeal/consent
   -> delete exact source Cluster and old PVC identities
   -> ArgoCD creates recovery-only/plugin-free Cluster
   -> wait for three healthy instances and stable postgresql-rw/-ro DNS
-  -> exact marker + Keycloak realm assertions while writers remain isolated
+  -> exact marker + Keycloak realm + OpenFGA store-row assertions while isolated
   -> remove quiesce and recycle clients
-  -> Chainsaw dr/restored-content (including OpenFGA, before reseed)
+  -> Chainsaw dr/restored-content (including OpenFGA API, before reseed)
   -> re-enable plugin with a new serverName
   -> idempotent seed
   -> Chainsaw bootstrap + Ginkgo smoke + Playwright @smoke
@@ -72,9 +72,10 @@ run-scoped server name.
 ## Failure and resume behavior
 
 - **Before source deletion:** restore captured plugins, remove quiesce, and
-  leave the old Cluster/data intact. Backup CR replacement never deletes source
-  PVCs or physical objects. If a failed current CR exists, repair/retry it
-  before relying on automatic recovery; there is no initdb fallback.
+  leave the old Cluster/data intact. A bounded cleanup context still performs
+  this rollback after SIGTERM cancels the operation. Backup CR replacement never
+  deletes source PVCs or physical objects. If a failed current CR exists,
+  repair/retry it before relying on automatic recovery; there is no initdb fallback.
 - **After source deletion:** do not claim old-PVC rollback. ArgoCD continues
   the same recovery-only Git creation even if the driver crashes. Applications
   stay quiesced and plugins stay absent pending reviewed verification/resume.
@@ -109,6 +110,11 @@ Under `e2e/<workflow-uid>/reset/` the WorkflowTemplate stores:
 - re-enable evidence, run-outcome JUnit, manifest, Argo workflow JSON, and
   `semaphore.json` with the lock and workflow state;
 - Argo archived logs. Credentials are never included in state or evidence.
+
+The driver captures raw Kubernetes object output for parsing instead of echoing
+it into archived logs; only sanitized phase summaries and redacted errors are
+reported. Smoke legs use the existing `e2e-runner` identity rather than
+inheriting the destructive reset ServiceAccount.
 
 A red, missing, or omitted leg is not a restore proof.
 

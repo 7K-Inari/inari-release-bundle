@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 )
 
 type QuiesceState struct {
@@ -44,7 +45,12 @@ func executeRecover(ctx context.Context, cfg Config, ops ResetOps, report *Repor
 	}
 	report.Add("writer quiesce", nil, "application writers isolated before marker")
 
-	marker, err := ops.WriteMarker(ctx, cfg.RunID, newNonce(), source.ClusterUID)
+	nonce, err := newNonce()
+	if err != nil {
+		report.Add("content marker", err, "no backup deletion or source deletion occurred")
+		return rollbackPreDeletion(ctx, ops, source, quiesced, err, report)
+	}
+	marker, err := ops.WriteMarker(ctx, cfg.RunID, nonce, source.ClusterUID)
 	if err != nil {
 		report.Add("content marker", err, "no backup deletion or source deletion occurred")
 		return rollbackPreDeletion(ctx, ops, source, quiesced, err, report)
@@ -107,7 +113,7 @@ func executeRecover(ctx context.Context, cfg Config, ops ResetOps, report *Repor
 		report.Add("direct restored content", err, "quarantined before reseed or backup re-enable")
 		return err
 	}
-	report.Add("direct restored content", nil, "exact marker and Keycloak row proven before reseed")
+	report.Add("direct restored content", nil, "exact marker, Keycloak realm, and OpenFGA store rows proven before client restart or reseed")
 
 	if err := ops.Unquiesce(ctx, quiesced); err != nil {
 		report.Add("writer restoration", err, "content proven; backup remains disabled")
@@ -161,11 +167,15 @@ func executeRecover(ctx context.Context, cfg Config, ops ResetOps, report *Repor
 }
 
 func rollbackPreDeletion(ctx context.Context, ops ResetOps, source SourceState, quiesced QuiesceState, cause error, report *Report) error {
+	// SIGTERM cancels the operation context, but pre-deletion rollback must still
+	// restore archiving and release writers within Argo's termination grace period.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	var rollbackErrors []error
-	if err := ops.SetPlugins(ctx, source.Plugins); err != nil {
+	if err := ops.SetPlugins(cleanupCtx, source.Plugins); err != nil {
 		rollbackErrors = append(rollbackErrors, fmt.Errorf("restore source plugins: %w", err))
 	}
-	if err := ops.Unquiesce(ctx, quiesced); err != nil {
+	if err := ops.Unquiesce(cleanupCtx, quiesced); err != nil {
 		rollbackErrors = append(rollbackErrors, fmt.Errorf("remove quiesce: %w", err))
 	}
 	if len(rollbackErrors) > 0 {

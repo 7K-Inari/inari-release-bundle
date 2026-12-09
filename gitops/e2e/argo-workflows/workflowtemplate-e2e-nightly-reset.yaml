@@ -467,6 +467,7 @@ spec:
 
     - name: chainsaw-smoke
       activeDeadlineSeconds: 1800
+      podSpecPatch: '{"serviceAccountName":"e2e-runner"}'
       inputs:
         parameters:
           - name: source-sha
@@ -523,6 +524,7 @@ spec:
 
     - name: ginkgo-smoke
       activeDeadlineSeconds: 2700
+      podSpecPatch: '{"serviceAccountName":"e2e-runner"}'
       inputs:
         parameters:
           - name: source-sha
@@ -601,6 +603,7 @@ spec:
 
     - name: playwright-smoke
       activeDeadlineSeconds: 3600
+      podSpecPatch: '{"serviceAccountName":"e2e-runner"}'
       inputs:
         parameters:
           - name: source-sha

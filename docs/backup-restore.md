@@ -133,8 +133,8 @@ or bootstrap and applies only `/spec/plugins` as `e2e-nightly-reset`.
 
 Writers are isolated before the marker and fresh Backup, so normal WAL replay
 cannot absorb later application writes. Static Git does not invent a
-`targetImmediate` backup ID. Archiving resumes only after direct and Chainsaw
-content proof, with a new server name and without
+`targetImmediate` backup ID. Archiving resumes only after direct marker/realm/
+OpenFGA store-row and Chainsaw content proof, with a new server name and without
 `cnpg.io/skipEmptyWalArchiveCheck`.
 
 A pre-deletion failure restores captured plugins and releases quiesce with the
