@@ -43,7 +43,7 @@ jobs:
           git fetch --no-tags origin "refs/tags/$SERVER_TAG:refs/tags/$SERVER_TAG"
           test "$(git rev-list -n 1 "$SERVER_TAG")" = "$SERVER_SHA"
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -65,7 +65,7 @@ jobs:
           PUBLISHER_JOB_ID: ${{ github.job }}
         run: bash scripts/e2e/template-fixture/publish.sh
       - name: Record fixture evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-template-fixture-${{ inputs.fixture_version }}-${{ github.run_id }}
           path: |
