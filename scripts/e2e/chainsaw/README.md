@@ -20,12 +20,16 @@ parity with the old `verify_stack`:
 | `nats-jetstream` | `/jsz` on the nats-0 pod IP (monitor port is pod-local) via nats-box | `verify_nats` |
 | `agent-compat` | ConfigMap `inari-agent-compat` carries the declared `supportedRange`/`recommended` | new (plan §6) |
 
-`dr/` (label `e2e.inari.io/set=dr`) — post-restore verification, run by
-`dr-drill.sh` **in addition to** the smoke set. Proves restored *content*
-landed (realm row in the keycloak DB, public tables in the inari DB, OpenFGA
-store `inari`) — a fresh bootstrap is healthy without any restore, so the
-smoke set alone cannot detect a no-op restore. Expects a backup taken from a
-fully deployed stack (inari-server running).
+`dr/` (label `e2e.inari.io/set=dr`) — post-restore verification, run by the
+nightly-reset workflow **before reseed and before backup archiving is
+re-enabled**. In addition to the Keycloak realm row, application tables, and
+OpenFGA store `inari`, it requires the reset's exact run-specific marker nonce,
+source Cluster UID and commit timestamp, a different restored Cluster UID, and
+the validated current Backup UID. It also requires creation-time plugins to be
+absent. A fresh bootstrap is healthy without any restore, so smoke-only proof
+cannot detect a no-op restore. The workflow supplies non-secret runtime values
+in `dr-values.yaml`; the legacy `dr-drill.sh` logical-dump path does not supply
+those CNPG physical-restore identities.
 
 The `dr` set is deliberately **not** in the `smoke` set: PostSync hooks must
 never select it (it would fail on a fresh install where nothing was

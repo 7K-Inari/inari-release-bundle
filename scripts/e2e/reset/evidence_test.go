@@ -40,7 +40,10 @@ func TestReportWritesRedactedEvidenceAndConcreteJUnit(t *testing.T) {
 	if err := report.WriteJUnit(filepath.Join(dir, "junit.xml")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"report.json", "junit.xml"} {
+	if err := report.WriteTimings(filepath.Join(dir, "timings.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"report.json", "junit.xml", "timings.json"} {
 		raw, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

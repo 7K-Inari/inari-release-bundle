@@ -157,6 +157,13 @@ choice.
    scaffold-recovery probe. They are unsigned development-only fixtures, not
    production catalog content. Refresh them through `e2e-template-fixture.yml`
    and pin the new index digest as described in `scripts/e2e/template-fixture/README.md`.
+8. **CNPG backup Garage + Vault (manual reset proof only)** — create a dedicated
+   Garage bucket and a key with read/write on only that bucket (`owner=false`),
+   then `vault kv put secret/inari-e2e/cnpg-backup access-key-id='<id>'
+   secret-access-key='<secret>'`. Do not reuse `argo-workflows-s3-credentials`.
+   `env-extras/cnpg-backup*.yaml` projects only this dedicated credential. Both
+   the reset CronWorkflow and ScheduledBackup remain suspended until the later
+   reviewed manual proof; implementation alone is not backup/restore evidence.
 
 DNS needs no action: external-dns creates the records from the HTTPRoute
 annotations (same mechanism as the live instance, proxied flag flipped).
@@ -219,7 +226,9 @@ lives in 7k-app-of-apps (W1).
 | `workflowtemplate-e2e-janitor.yaml` + `cronworkflow-janitor.yaml` | Reap `e2e-*` orgs older than retention-days (contract invariant 6), skipping `e2e-org` + active runs; every 6h. Two identities: requests as dev-admin, approves as **e2e-ops** (lifecycle approvals are never self-decidable) |
 | `.github/workflows/e2e-nightly.yaml` | 03:17 UTC full surface incl. quarantined, RC bundle charts with signed stable components, env-wide HA flip, and digest-pinned tunnel scenario |
 | `.github/workflows/e2e-weekly.yaml` | Saturday 02:17 UTC `mode=weekly`, `weekly-suite=load` by default. Chaos activation gates are unchanged; load and chaos never become PR gates |
-| `cronworkflow-nightly-reset.yaml` | **Suspended placeholder** (restore-from-backup needs CNPG barman wiring in env-extras first) |
+| `workflowtemplate-e2e-nightly-reset.yaml` + `cronworkflow-nightly-reset.yaml` | Semaphore-coordinated fresh Backup → ArgoCD recovery → direct/DR content → reseed/API/UI smoke with S3 evidence; **both schedules suspended** pending manual and scheduled proofs |
+| `reset-rbac.yaml` | Namespaced reset-only identity: exact Cluster/Backup/PVC operations, quiesce policies, read-only platform selfHeal assertion; no Secret or Application mutation |
+| `../env-extras/cnpg-backup-credentials.yaml` + `../env-extras/cnpg-backup.yaml` | Dedicated Vault/ESO Garage credential, Barman ObjectStore, and suspended ScheduledBackup |
 | `semaphore-e2e-env-lock.yaml` | One permit — serializes every run against the single env |
 | `rbac.yaml` | Runner SAs (e2e-runner default; e2e-seed, e2e-agent-ensure, e2e-chainsaw-hook, e2e-load per step; e2e-submitter for the GHA wrappers), the env-prep Application-patch Role in ns argocd, the controller semaphore-write fix, and the e2e agent namespace + cluster RBAC |
 | `chaos-rbac.yaml` | W9 separate `e2e-chaos-driver` / `e2e-chaos-runner` SAs, Roles, and RoleBindings in `inari-e2e` only; Litmus CRUD, exact target/workload reads, pod log/exec and recorded-resource cleanup. No Secret, Node, Namespace, CRD, ClusterRole, or live-agent permissions |
@@ -278,9 +287,39 @@ evidence, and break-glass cleanup. Every leg runs under the existing
 `e2e-env-lock`, and its JUnit is archived to S3 even when the leg fails.
 
 The scheduled cron remains `weekly-suite=load` until the stability and reset
-gates in that runbook are both satisfied. In particular, the current
-suspended reset placeholder is **not** a wipe/restore proof and must not be
-used to justify recurring chaos.
+gates in that runbook are both satisfied. The implemented reset remains
+suspended through its manual and scheduled restore proofs and must not be used
+to justify recurring chaos from implementation alone.
+
+### Nightly reset ownership and failure contract
+
+The recovery-only platform overlay keeps `automated.selfHeal: true` before,
+during, and after reset. Git always renders
+`bootstrap.recovery.backup.name=e2e-nightly-reset-current` and no creation-time
+plugins. After exact source deletion ArgoCD, not the reset driver, recreates a
+new-UID/new-PVC recovery; there is no initdb path. Only `/spec/plugins` uses
+the `e2e-nightly-reset` field manager, after direct content proof and with a new
+server name. Every ordinary Cluster field remains ArgoCD-owned.
+
+The fixed Backup name is rebound to a newly completed Backup after writers are
+quiesced and a unique marker commits. The workflow rechecks that UID before
+deletion, proves exact marker/realm/OpenFGA content before reseed, and then
+runs ordinary smoke. Static Git deliberately has no `targetImmediate`; normal
+WAL replay occurs only while application writers remain quiesced.
+
+Pre-deletion failures release quiesce and preserve the old data. Post-deletion
+failures never invoke initdb: ArgoCD continues the same plugin-free recovery
+while writers stay quarantined and archiving stays off. Retain the current
+Backup and use reviewed verification/resume rather than another ordinary
+nightly. Outside reset, ordinary drift self-heals; only reset-owned plugin drift
+is deferred. An out-of-band Cluster deletion recovers from the last current
+Backup with plugins absent.
+
+This overlay requires the existing healthy source Cluster. **Do not install it
+into an empty namespace.** A fresh namespace needs a separate reviewed day-0
+initdb/initial-backup revision before adopting recovery-only Git. See
+`scripts/e2e/reset/README.md` for the state machine, offline tests, evidence,
+and later-only manual submission contract.
 
 ### Fuzz leg (`mode=nightly`, W8)
 
@@ -349,6 +388,6 @@ fresh candidate to recover. Never reuse the negative control as a green check.
 - `gitops/e2e/env/`, `env-extras/`, `git-service/` — the env task (W2).
 - `gitops/e2e/argo-workflows/`, `chainsaw-hooks/` — the workflows task (W3b),
   synced by its own pointer (destination `inari-e2e`).
-- CNPG barman backup wiring for the nightly-reset DR drill lands in
-  `env-extras/` together with the (currently suspended) reset CronWorkflow.
+- CNPG barman backup wiring lives in `env-extras/`; reset orchestration/RBAC
+  lives in `argo-workflows/`; both schedules remain suspended through proof.
 

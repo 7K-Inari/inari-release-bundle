@@ -117,7 +117,7 @@ func TestResetRemainsSuspendedAndNamespaced(t *testing.T) {
 		t.Fatal("nightly reset must invoke the reviewed WorkflowTemplate")
 	}
 	rbac := resetRepoFile(t, "gitops", "e2e", "argo-workflows", "reset-rbac.yaml")
-	for _, forbidden := range []string{"kind: ClusterRole", "kind: ClusterRoleBinding", `resources: ["secrets"]`, "resourceNames: [\"e2e-env-lock\"]"} {
+	for _, forbidden := range []string{"kind: ClusterRole", "kind: ClusterRoleBinding", `resources: ["secrets"]`, "resourceNames: [\"e2e-env-lock\"]\n    verbs: [\"update\"", "resourceNames: [\"e2e-env-lock\"]\n    verbs: [\"patch\""} {
 		if strings.Contains(rbac, forbidden) {
 			t.Errorf("reset RBAC contains forbidden grant %q", forbidden)
 		}

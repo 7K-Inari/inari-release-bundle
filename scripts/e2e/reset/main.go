@@ -66,6 +66,9 @@ func finishReset(report *Report, outDir, evidenceDir string, stdout io.Writer) i
 	if err := report.WriteJUnit(filepath.Join(outDir, "junit.xml")); err != nil {
 		errs = append(errs, err)
 	}
+	if err := report.WriteTimings(filepath.Join(evidenceDir, "timings.json")); err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
 		fmt.Fprintf(stdout, "ERROR: writing reset evidence/JUnit: %v\n", errors.Join(errs...))
 		return 2

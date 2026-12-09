@@ -1,7 +1,7 @@
 name: e2e-weekly
 
 # Saturday non-gating load/optional chaos coverage against the selected RC.
-# The reset is still a suspended placeholder and recurring chaos is NOT live.
+# The reset is implemented but suspended pending manual/scheduled restore proofs; recurring chaos is NOT live.
 # Keep the schedule at load until three green scheduled nightlies + scheduled
 # k6 and an enabled restore-tested reset satisfy the activation gates.
 on:

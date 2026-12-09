@@ -21,8 +21,10 @@ type Check struct {
 }
 
 type Report struct {
-	RunID  string  `json:"runId"`
-	Checks []Check `json:"checks"`
+	RunID     string  `json:"runId"`
+	Checks    []Check `json:"checks"`
+	lastAdded time.Time
+	finalized bool
 }
 
 var sensitiveValuePattern = regexp.MustCompile(`(?i)(access[_-]?(?:secret[_-]?)?key|secret(?:[_-]access)?[_-]?key|password|token)(\s*["']?\s*[:=]\s*["']?)([^\s,"'}]+)`)
@@ -32,11 +34,27 @@ func redact(value string) string {
 }
 
 func (r *Report) Add(name string, err error, output string) {
+	now := time.Now()
+	if !r.lastAdded.IsZero() && len(r.Checks) > 0 {
+		r.Checks[len(r.Checks)-1].Duration = now.Sub(r.lastAdded)
+	}
+	r.lastAdded = now
+	r.finalized = false
 	check := Check{Name: name, Output: redact(strings.TrimSpace(output))}
 	if err != nil {
 		check.Err = redact(err.Error())
 	}
 	r.Checks = append(r.Checks, check)
+}
+
+func (r *Report) finalizeTiming() {
+	if r.finalized {
+		return
+	}
+	if !r.lastAdded.IsZero() && len(r.Checks) > 0 {
+		r.Checks[len(r.Checks)-1].Duration = time.Since(r.lastAdded)
+	}
+	r.finalized = true
 }
 
 func (r *Report) Failed() bool {
@@ -73,7 +91,26 @@ func writeFileAtomic(path string, raw []byte, mode os.FileMode) error {
 }
 
 func (r *Report) Write(path string) error {
+	r.finalizeTiming()
 	raw, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, append(raw, '\n'), 0o600)
+}
+
+func (r *Report) WriteTimings(path string) error {
+	r.finalizeTiming()
+	type phaseTiming struct {
+		Name                 string  `json:"name"`
+		DurationMilliseconds float64 `json:"durationMilliseconds"`
+		Failed               bool    `json:"failed"`
+	}
+	timings := make([]phaseTiming, 0, len(r.Checks))
+	for _, check := range r.Checks {
+		timings = append(timings, phaseTiming{Name: check.Name, DurationMilliseconds: float64(check.Duration.Milliseconds()), Failed: check.Err != ""})
+	}
+	raw, err := json.MarshalIndent(map[string]any{"runId": r.RunID, "phases": timings}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -110,6 +147,7 @@ func junitSeconds(duration time.Duration) string {
 }
 
 func (r *Report) WriteJUnit(path string) error {
+	r.finalizeTiming()
 	if len(r.Checks) == 0 {
 		r.Add("driver outcome", errors.New("driver produced no checks"), "an empty report is never a skipped success")
 	}
@@ -137,6 +175,14 @@ func (r *Report) WriteJUnit(path string) error {
 	raw = append([]byte(xml.Header), raw...)
 	raw = append(raw, '\n')
 	return writeFileAtomic(path, raw, 0o644)
+}
+
+func writeEvidenceJSON(path string, value any) error {
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, append(raw, '\n'), 0o600)
 }
 
 func writeState(path string, state ResetState) error {

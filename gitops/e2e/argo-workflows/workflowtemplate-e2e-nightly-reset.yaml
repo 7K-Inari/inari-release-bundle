@@ -362,7 +362,7 @@ spec:
           - name: EVIDENCE_DIR
             value: /artifacts/evidence
           - name: RESET_STATE_FILE
-            value: /inputs/state.json
+            value: /artifacts/evidence/state.json
           - name: KUBECTL
             value: /tools/kubectl
           - name: PATH
@@ -370,7 +370,7 @@ spec:
         source: |
           set -eu
           mkdir -p /artifacts/out /artifacts/evidence
-          cp /inputs/state.json /artifacts/evidence/state-before-reenable.json
+          cp /inputs/state.json /artifacts/evidence/state.json
           exec /tools/reset-driver
         volumeMounts:
           - name: work

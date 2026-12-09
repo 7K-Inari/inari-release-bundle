@@ -18,3 +18,13 @@ natsBox:
   replicas: 1
 openfga:
   replicas: 1
+# Legacy logical dr-drill.sh fallback only. The CNPG reset workflow overrides
+# every value with its generated, run-specific dr-values.yaml artifact.
+reset:
+  runId: legacy
+  nonce: legacy
+  sourceClusterUid: legacy
+  committedAtUnix: 0
+  backupUid: legacy
+  restoreClusterUid: legacy
+  newServerName: legacy

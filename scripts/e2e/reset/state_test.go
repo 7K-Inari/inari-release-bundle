@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -126,6 +127,11 @@ func TestRecoverOrdersFreshBackupBeforeDeletionAndProofBeforeReenable(t *testing
 	}
 	if state.Phase != "content-verified" || state.NewServerName == state.Backup.ServerName {
 		t.Fatalf("invalid recovered state: %+v", state)
+	}
+	for _, name := range []string{"marker.json", "backup.json", "restore.json", "cleanup.json", "dr-values.yaml"} {
+		if _, err := os.Stat(filepath.Join(cfg.EvidenceDir, name)); err != nil {
+			t.Errorf("required evidence %s: %v", name, err)
+		}
 	}
 
 	ops.calls = nil

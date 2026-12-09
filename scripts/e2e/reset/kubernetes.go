@@ -566,6 +566,14 @@ func externalSecretReady(object map[string]any) bool {
 	return false
 }
 
+func isNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "notfound") || strings.Contains(text, "not found")
+}
+
 func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, error) {
 	if err := k.validateCurrentBackup(ctx, k.currentBackup); err != nil {
 		return false, err
@@ -586,7 +594,11 @@ func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, e
 	deadline := time.Now().Add(10 * time.Minute)
 	for {
 		cluster, err = k.get(ctx, k.cfg.Namespace, "cluster", resetClusterName)
-		if err != nil || stringAt(cluster, "metadata", "uid") != source.ClusterUID {
+		if err != nil {
+			if isNotFoundError(err) {
+				break
+			}
+		} else if stringAt(cluster, "metadata", "uid") != source.ClusterUID {
 			break
 		}
 		if time.Now().After(deadline) {

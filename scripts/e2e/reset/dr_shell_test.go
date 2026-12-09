@@ -102,28 +102,33 @@ func TestActualDRShellBlocksOffline(t *testing.T) {
 	baseEnv := []string{
 		"PATH=" + bin + ":" + os.Getenv("PATH"),
 		"NAMESPACE=inari-e2e",
-		"RUN_ID=run",
 		"NONCE=nonce",
 		"SOURCE_UID=source-uid",
 		"RESTORE_UID=restored-uid",
 		"BACKUP_UID=backup-uid",
 		"COMMITTED_AT_UNIX=1780000000",
 	}
-	for _, scenario := range []string{"success", "marker-missing", "marker-duplicate", "wrong-nonce", "wrong-timestamp", "wrong-source", "same-restore", "wrong-backup", "realm-missing", "no-tables", "openfga-missing", "plugins-present"} {
+	for _, scenario := range []string{"success", "marker-missing", "marker-duplicate", "wrong-nonce", "wrong-timestamp", "wrong-source", "same-restore", "wrong-backup", "realm-missing", "no-tables", "openfga-missing", "plugins-present", "legacy"} {
 		t.Run(scenario, func(t *testing.T) {
 			failures := 0
+			runID := "run"
+			if scenario == "legacy" {
+				runID = "legacy"
+			}
 			for index, script := range scripts {
 				cmd := exec.Command("sh", "-c", script)
-				cmd.Env = append(baseEnv, "DR_SCENARIO="+scenario)
+				env := append([]string(nil), baseEnv...)
+				env = append(env, "DR_SCENARIO="+scenario, "RUN_ID="+runID)
+				cmd.Env = env
 				output, err := cmd.CombinedOutput()
 				if err != nil {
 					failures++
 				}
-				if scenario == "success" && err != nil {
+				if (scenario == "success" || scenario == "legacy") && err != nil {
 					t.Errorf("script %d failed: %v\n%s", index, err, output)
 				}
 			}
-			if scenario != "success" && failures == 0 {
+			if scenario != "success" && scenario != "legacy" && failures == 0 {
 				t.Fatalf("negative scenario %s passed every DR shell block", scenario)
 			}
 		})
