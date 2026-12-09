@@ -17,7 +17,11 @@ check() {
 not_in() { ! grep -Eq "$1" "$2"; }
 openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
 runner_rbac() { sed -n '22,98p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
-runner_agent_rbac() { sed -n '480,520p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
+runner_agent_rbac() { sed -n '480,530p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
+runner_rollout_rbac() {
+  sed -n '68,82p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq 'resourceNames: ["inari-server"]' &&
+    sed -n '68,82p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq 'verbs: ["patch"]'
+}
 agent_args_reset() {
   grep -Fq '"args":["--health-probe-bind-address=:8081","--metrics-bind-address=:8080"]' "$1" &&
     grep -Fq -- '--type=strategic' "$1"
@@ -65,6 +69,7 @@ check "HA lease check uses a quiet-window baseline" grep -Fq 'beforeLeaseAcquisi
 check "HA agent operations use the handoff namespace" not_in '"inari-system"' scripts/e2e/stack/suite/disruption.go
 check "HA leader election avoids chart re-resolution" not_in 'e.AgentChartDir' scripts/e2e/stack/suite/disruption.go
 check "HA leader election is enabled directly" grep -Fq '"--leader-elect"' scripts/e2e/stack/suite/disruption.go
+check "runner can restart only the server Deployment" runner_rollout_rbac
 check "runner can disrupt agent pods" runner_agent_rbac 'resources: ["pods"]'
 check "runner can patch agent deployment" runner_agent_rbac 'resources: ["deployments"]'
 check "runner can scale agent deployment" runner_agent_rbac 'resources: ["deployments/scale"]'
