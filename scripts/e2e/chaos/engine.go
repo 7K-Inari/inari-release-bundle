@@ -5,6 +5,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -105,6 +106,8 @@ type engineDefinition struct {
 	Playwright       bool
 }
 
+const natsPodSelector = "app.kubernetes.io/name=nats,app.kubernetes.io/instance=nats,app.kubernetes.io/component=nats"
+
 var engineRegistry = map[string]engineDefinition{
 	"cnpg-primary-delete": {Key: "cnpg-primary-delete", Fault: "pod-delete", DurationSeconds: 120, TargetContainer: "postgres", Playwright: true},
 	"keycloak-latency":    {Key: "keycloak-latency", Fault: "pod-network-latency", DurationSeconds: 120, TargetContainer: "server", DestinationHosts: "keycloak-service.inari-e2e.svc.cluster.local", LatencyMS: 250, Playwright: true},
@@ -115,16 +118,25 @@ var engineRegistry = map[string]engineDefinition{
 	"negative-control":    {Key: "negative-control", Fault: "pod-network-loss", DurationSeconds: 120, TargetContainer: "server", LossPercent: 100, Playwright: true},
 }
 
+type TargetEvidence struct {
+	Pod       string `json:"pod"`
+	UID       string `json:"uid"`
+	Node      string `json:"node"`
+	Container string `json:"container"`
+}
+
 type Engine struct {
 	Definition        engineDefinition
 	Name              string
 	ExperimentName    string
 	ResultName        string
 	TargetPods        []string
+	Targets           []TargetEvidence
 	Manifest          []byte
 	Experiment        []byte
 	ExperimentApplied bool
 	Applied           bool
+	RunningResult     []byte
 	RawResult         []byte
 }
 
@@ -251,24 +263,107 @@ func (e *Engine) WriteManifests(evidenceDir string) error {
 	return nil
 }
 
+type EnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type VolumeMount struct {
+	Name      string `json:"name"`
+	MountPath string `json:"mountPath"`
+}
+
+type Volume struct {
+	Name     string `json:"name"`
+	HostPath *struct {
+		Path string `json:"path"`
+	} `json:"hostPath"`
+}
+
+type Container struct {
+	Name         string        `json:"name"`
+	Image        string        `json:"image"`
+	Env          []EnvVar      `json:"env"`
+	VolumeMounts []VolumeMount `json:"volumeMounts"`
+}
+
+type ContainerState struct {
+	Running *struct {
+		StartedAt string `json:"startedAt"`
+	} `json:"running"`
+	Waiting *struct {
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	} `json:"waiting"`
+	Terminated *struct {
+		Reason     string `json:"reason"`
+		Message    string `json:"message"`
+		ExitCode   int    `json:"exitCode"`
+		StartedAt  string `json:"startedAt"`
+		FinishedAt string `json:"finishedAt"`
+	} `json:"terminated"`
+}
+
+type ContainerStatus struct {
+	Name    string         `json:"name"`
+	Image   string         `json:"image"`
+	ImageID string         `json:"imageID"`
+	State   ContainerState `json:"state"`
+}
+
+type Condition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
 type Pod struct {
 	Metadata struct {
 		Name      string            `json:"name"`
 		Namespace string            `json:"namespace"`
 		Labels    map[string]string `json:"labels"`
+		UID       string            `json:"uid"`
 	} `json:"metadata"`
 	Spec struct {
-		Containers []struct {
-			Name string `json:"name"`
-		} `json:"containers"`
+		NodeName   string      `json:"nodeName"`
+		Containers []Container `json:"containers"`
+		Volumes    []Volume    `json:"volumes"`
 	} `json:"spec"`
 	Status struct {
-		Phase      string `json:"phase"`
-		Conditions []struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
-		} `json:"conditions"`
+		Phase             string            `json:"phase"`
+		Reason            string            `json:"reason"`
+		Message           string            `json:"message"`
+		Conditions        []Condition       `json:"conditions"`
+		ContainerStatuses []ContainerStatus `json:"containerStatuses"`
 	} `json:"status"`
+}
+
+type ContainerEvidence struct {
+	Name       string `json:"name"`
+	Image      string `json:"image"`
+	ImageID    string `json:"imageID,omitempty"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
+	Message    string `json:"message,omitempty"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+}
+
+type HelperPodEvidence struct {
+	Pod              string              `json:"pod"`
+	UID              string              `json:"uid"`
+	Node             string              `json:"node"`
+	Phase            string              `json:"phase"`
+	Reason           string              `json:"reason,omitempty"`
+	Message          string              `json:"message,omitempty"`
+	Conditions       []Condition         `json:"conditions,omitempty"`
+	Targets          string              `json:"targets"`
+	ContainerRuntime string              `json:"containerRuntime"`
+	SocketPath       string              `json:"socketPath"`
+	SocketHostPath   string              `json:"socketHostPath"`
+	Containers       []ContainerEvidence `json:"containers"`
 }
 
 func (p Pod) Ready() bool {
@@ -311,8 +406,165 @@ func listPods(ctx context.Context, kube *KubeClient, selector string) ([]Pod, er
 	return list.Items, nil
 }
 
-func readyPodNames(pods []Pod, container string) ([]string, error) {
-	var names []string
+func collectHelperEvidence(raw []byte) ([]HelperPodEvidence, error) {
+	var list struct {
+		Items []Pod `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("decode helper pod list: %w", err)
+	}
+	var helpers []HelperPodEvidence
+	for _, pod := range list.Items {
+		env := map[string]string{}
+		for _, container := range pod.Spec.Containers {
+			for _, variable := range container.Env {
+				switch variable.Name {
+				case "TARGETS", "CONTAINER_RUNTIME", "SOCKET_PATH":
+					env[variable.Name] = variable.Value
+				}
+			}
+		}
+		if !strings.Contains(pod.Metadata.Labels["app"], "-helper-") && env["TARGETS"] == "" {
+			continue
+		}
+		helper := HelperPodEvidence{
+			Pod:              pod.Metadata.Name,
+			UID:              pod.Metadata.UID,
+			Node:             pod.Spec.NodeName,
+			Phase:            pod.Status.Phase,
+			Reason:           pod.Status.Reason,
+			Message:          pod.Status.Message,
+			Conditions:       append([]Condition(nil), pod.Status.Conditions...),
+			Targets:          env["TARGETS"],
+			ContainerRuntime: env["CONTAINER_RUNTIME"],
+			SocketPath:       env["SOCKET_PATH"],
+		}
+		volumeNames := map[string]bool{}
+		for _, container := range pod.Spec.Containers {
+			for _, mount := range container.VolumeMounts {
+				if mount.MountPath == helper.SocketPath {
+					volumeNames[mount.Name] = true
+				}
+			}
+		}
+		for _, volume := range pod.Spec.Volumes {
+			if volumeNames[volume.Name] && volume.HostPath != nil {
+				helper.SocketHostPath = volume.HostPath.Path
+				break
+			}
+		}
+		for _, container := range pod.Spec.Containers {
+			evidence := ContainerEvidence{Name: container.Name, Image: container.Image, State: "unknown"}
+			for _, status := range pod.Status.ContainerStatuses {
+				if status.Name != container.Name {
+					continue
+				}
+				evidence.ImageID = status.ImageID
+				switch {
+				case status.State.Running != nil:
+					evidence.State = "running"
+					evidence.StartedAt = status.State.Running.StartedAt
+				case status.State.Waiting != nil:
+					evidence.State = "waiting"
+					evidence.Reason = status.State.Waiting.Reason
+					evidence.Message = status.State.Waiting.Message
+				case status.State.Terminated != nil:
+					evidence.State = "terminated"
+					evidence.Reason = status.State.Terminated.Reason
+					evidence.Message = status.State.Terminated.Message
+					evidence.StartedAt = status.State.Terminated.StartedAt
+					evidence.FinishedAt = status.State.Terminated.FinishedAt
+					exitCode := status.State.Terminated.ExitCode
+					evidence.ExitCode = &exitCode
+				}
+				break
+			}
+			helper.Containers = append(helper.Containers, evidence)
+		}
+		helpers = append(helpers, helper)
+	}
+	sort.Slice(helpers, func(i, j int) bool { return helpers[i].Pod < helpers[j].Pod })
+	return helpers, nil
+}
+
+func helperHasTarget(helper HelperPodEvidence, target TargetEvidence) bool {
+	want := target.Pod + ":" + e2eNamespace + ":" + target.Container
+	for _, raw := range strings.Split(helper.Targets, ";") {
+		targetSpec := strings.TrimSpace(raw)
+		if targetSpec == want || strings.HasPrefix(targetSpec, want+":") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateHelperCoverage(helpers []HelperPodEvidence, targets []TargetEvidence) error {
+	var errs []error
+	for _, target := range targets {
+		matched := false
+		for _, helper := range helpers {
+			if helper.Node != target.Node || !helperHasTarget(helper, target) {
+				continue
+			}
+			matched = true
+			if helper.Pod == "" || helper.UID == "" {
+				errs = append(errs, fmt.Errorf("helper for target %s@%s lacks pod name or UID", target.Pod, target.Node))
+			}
+			if helper.Phase == "" {
+				errs = append(errs, fmt.Errorf("helper %s for target %s lacks phase evidence", helper.Pod, target.Pod))
+			}
+			if helper.ContainerRuntime == "" {
+				errs = append(errs, fmt.Errorf("helper %s for target %s lacks container runtime", helper.Pod, target.Pod))
+			}
+			if helper.SocketPath == "" || helper.SocketHostPath == "" {
+				errs = append(errs, fmt.Errorf("helper %s for target %s lacks socket evidence", helper.Pod, target.Pod))
+			} else if helper.SocketPath != helper.SocketHostPath {
+				errs = append(errs, fmt.Errorf("helper %s socket mount %q does not match selected socket %q", helper.Pod, helper.SocketHostPath, helper.SocketPath))
+			}
+			if len(helper.Containers) == 0 {
+				errs = append(errs, fmt.Errorf("helper %s for target %s has no container evidence", helper.Pod, target.Pod))
+			}
+			for _, container := range helper.Containers {
+				if container.Image == "" {
+					errs = append(errs, fmt.Errorf("helper %s container %s lacks image evidence", helper.Pod, container.Name))
+				}
+				switch container.State {
+				case "running", "terminated":
+					if container.ImageID == "" {
+						errs = append(errs, fmt.Errorf("helper %s %s container %s lacks imageID evidence", helper.Pod, container.State, container.Name))
+					}
+				case "waiting":
+					if container.Reason == "" {
+						errs = append(errs, fmt.Errorf("helper %s container %s lacks waiting reason evidence", helper.Pod, container.Name))
+					}
+				}
+			}
+		}
+		if !matched {
+			errs = append(errs, fmt.Errorf("target %s@%s has no mapped helper", target.Pod, target.Node))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func newTargetEvidence(pod Pod, container string) (TargetEvidence, error) {
+	target := TargetEvidence{Pod: pod.Metadata.Name, UID: pod.Metadata.UID, Node: pod.Spec.NodeName, Container: container}
+	if target.Pod == "" {
+		return TargetEvidence{}, fmt.Errorf("target pod name is empty")
+	}
+	if target.UID == "" {
+		return TargetEvidence{}, fmt.Errorf("target pod %s has no UID", target.Pod)
+	}
+	if target.Node == "" {
+		return TargetEvidence{}, fmt.Errorf("target pod %s has no node", target.Pod)
+	}
+	return target, nil
+}
+
+func readyTargetEvidence(pods []Pod, container string) ([]TargetEvidence, error) {
+	var targets []TargetEvidence
+	seenPods := map[string]bool{}
+	seenUIDs := map[string]bool{}
 	for _, pod := range pods {
 		if !pod.Ready() {
 			continue
@@ -320,13 +572,101 @@ func readyPodNames(pods []Pod, container string) ([]string, error) {
 		if !pod.HasContainer(container) {
 			return nil, fmt.Errorf("target pod %s has no %q container", pod.Metadata.Name, container)
 		}
-		names = append(names, pod.Metadata.Name)
+		target, err := newTargetEvidence(pod, container)
+		if err != nil {
+			return nil, err
+		}
+		if seenPods[target.Pod] {
+			return nil, fmt.Errorf("duplicate target pod %q", target.Pod)
+		}
+		if seenUIDs[target.UID] {
+			return nil, fmt.Errorf("duplicate target UID %q", target.UID)
+		}
+		seenPods[target.Pod] = true
+		seenUIDs[target.UID] = true
+		targets = append(targets, target)
 	}
-	sort.Strings(names)
-	return names, nil
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Pod < targets[j].Pod })
+	return targets, nil
 }
 
-func resolveTargets(ctx context.Context, cfg Config, kube *KubeClient, key string) ([]string, error) {
+func targetNames(targets []TargetEvidence) []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.Pod)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func reconcileTargetSnapshot(pods []Pod, expected []TargetEvidence) error {
+	if len(pods) != len(expected) {
+		return fmt.Errorf("recovered target count=%d, want %d", len(pods), len(expected))
+	}
+	current := make(map[string]Pod, len(pods))
+	for _, pod := range pods {
+		if _, exists := current[pod.Metadata.Name]; exists {
+			return fmt.Errorf("duplicate recovered target pod %q", pod.Metadata.Name)
+		}
+		current[pod.Metadata.Name] = pod
+	}
+	var errs []error
+	for _, target := range expected {
+		pod, exists := current[target.Pod]
+		if !exists {
+			errs = append(errs, fmt.Errorf("recovered target %s is missing", target.Pod))
+			continue
+		}
+		if pod.Metadata.UID != target.UID {
+			errs = append(errs, fmt.Errorf("recovered target %s UID=%q, want original UID %q", target.Pod, pod.Metadata.UID, target.UID))
+		}
+		if pod.Spec.NodeName != target.Node {
+			errs = append(errs, fmt.Errorf("recovered target %s node=%q, want %q", target.Pod, pod.Spec.NodeName, target.Node))
+		}
+		if !pod.Ready() {
+			errs = append(errs, fmt.Errorf("recovered target %s is not Ready", target.Pod))
+		}
+		if !pod.HasContainer(target.Container) {
+			errs = append(errs, fmt.Errorf("recovered target %s has no %q container", target.Pod, target.Container))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validateTargetCoverage(key string, targets []TargetEvidence) error {
+	if key != "nats-outage" {
+		return nil
+	}
+	wantWorkers := []string{"k8s-worker-1", "k8s-worker-2", "k8s-worker-3"}
+	if len(targets) != len(wantWorkers) {
+		return fmt.Errorf("NATS target coverage has %d targets across workers, want exactly 3 on %s", len(targets), strings.Join(wantWorkers, ","))
+	}
+	seenPods := map[string]bool{}
+	seenUIDs := map[string]bool{}
+	seenWorkers := map[string]bool{}
+	for _, target := range targets {
+		if seenPods[target.Pod] {
+			return fmt.Errorf("duplicate target pod %q", target.Pod)
+		}
+		if seenUIDs[target.UID] {
+			return fmt.Errorf("duplicate target UID %q", target.UID)
+		}
+		if seenWorkers[target.Node] {
+			return fmt.Errorf("duplicate worker %q in NATS target coverage", target.Node)
+		}
+		seenPods[target.Pod] = true
+		seenUIDs[target.UID] = true
+		seenWorkers[target.Node] = true
+	}
+	for _, worker := range wantWorkers {
+		if !seenWorkers[worker] {
+			return fmt.Errorf("NATS target coverage workers missing %q", worker)
+		}
+	}
+	return nil
+}
+
+func resolveTargetSnapshot(ctx context.Context, cfg Config, kube *KubeClient, key string) ([]TargetEvidence, error) {
 	def := engineRegistry[key]
 	if key == "cnpg-primary-delete" {
 		raw, err := kube.GetJSON(ctx, "cluster.postgresql.cnpg.io", "postgresql")
@@ -353,48 +693,52 @@ func resolveTargets(ctx context.Context, cfg Config, kube *KubeClient, key strin
 				if !pod.Ready() || !pod.HasContainer("postgres") {
 					return nil, fmt.Errorf("CNPG primary %s is not a Ready postgres pod", pod.Metadata.Name)
 				}
-				return []string{pod.Metadata.Name}, nil
+				target, err := newTargetEvidence(pod, "postgres")
+				if err != nil {
+					return nil, err
+				}
+				return []TargetEvidence{target}, nil
 			}
 		}
 		return nil, fmt.Errorf("CNPG primary %s is absent from the e2e pod snapshot", cluster.Status.CurrentPrimary)
 	}
 	if key == "nats-outage" {
-		pods, err := listPods(ctx, kube, "app.kubernetes.io/name=nats,app.kubernetes.io/instance=nats,app.kubernetes.io/component=nats")
+		pods, err := listPods(ctx, kube, natsPodSelector)
 		if err != nil {
 			return nil, err
 		}
-		names, err := readyPodNames(pods, def.TargetContainer)
+		targets, err := readyTargetEvidence(pods, def.TargetContainer)
 		if err != nil {
 			return nil, err
 		}
-		if len(names) != 3 {
-			return nil, fmt.Errorf("NATS target snapshot has %d Ready pods, want exactly 3", len(names))
+		if err := validateTargetCoverage(key, targets); err != nil {
+			return nil, err
 		}
-		return names, nil
+		return targets, nil
 	}
 	pods, err := listPods(ctx, kube, "app.kubernetes.io/name=inari-server,app.kubernetes.io/instance=inari-server,app.kubernetes.io/component=inari-server")
 	if err != nil {
 		return nil, err
 	}
-	names, err := readyPodNames(pods, def.TargetContainer)
+	targets, err := readyTargetEvidence(pods, def.TargetContainer)
 	if err != nil {
 		return nil, err
 	}
-	if len(names) == 0 {
+	if len(targets) == 0 {
 		return nil, fmt.Errorf("no Ready inari-server targets")
 	}
 	switch key {
 	case "server-pod-delete":
-		if len(names) != 2 {
-			return nil, fmt.Errorf("server replacement requires exactly 2 Ready replicas, got %d", len(names))
+		if len(targets) != 2 {
+			return nil, fmt.Errorf("server replacement requires exactly 2 Ready replicas, got %d", len(targets))
 		}
-		return names[:1], nil
+		return targets[:1], nil
 	case "negative-control":
-		if len(names) != 2 {
-			return nil, fmt.Errorf("negative control requires exactly 2 Ready replicas, got %d", len(names))
+		if len(targets) != 2 {
+			return nil, fmt.Errorf("negative control requires exactly 2 Ready replicas, got %d", len(targets))
 		}
 	}
-	return names, nil
+	return targets, nil
 }
 
 func preflight(ctx context.Context, kube *KubeClient) error {
@@ -457,8 +801,15 @@ func waitForResult(ctx context.Context, kube *KubeClient, engine *Engine, termin
 				lastErr = parseErr
 			} else if terminal && result.Terminal() {
 				return raw, nil
-			} else if !terminal && duringReady(result, engine) {
-				return raw, nil
+			} else if !terminal && result.Terminal() {
+				return raw, fmt.Errorf("ChaosResult reached terminal phase=%q verdict=%q before the injection gate was satisfied", result.Phase(), result.Verdict())
+			} else if !terminal && result.Running() {
+				// Retain the latest partial injection snapshot if a later poll
+				// reaches a terminal error before every target is injected.
+				engine.RunningResult = append(engine.RunningResult[:0], raw...)
+				if duringReady(result, engine) {
+					return raw, nil
+				}
 			}
 		} else {
 			lastErr = err

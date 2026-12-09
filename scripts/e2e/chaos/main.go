@@ -70,6 +70,80 @@ func finish(report *Report, outDir, evidenceDir string, stdout io.Writer) int {
 	return 0
 }
 
+func recordTargetLifecycle(report *Report, key string, states []TargetLifecycle, lifecycleErr error) {
+	if lifecycleErr != nil {
+		report.Add(key+" native target set", lifecycleErr, "per-target native lifecycle is invalid or incomplete")
+	}
+	for _, state := range states {
+		var err error
+		if state.State != "complete" {
+			err = fmt.Errorf("target %s@%s state=%s", state.Pod, state.Node, state.State)
+		}
+		report.Add(
+			key+" target "+state.Pod+"@"+state.Node+" lifecycle",
+			err,
+			fmt.Sprintf("injected=%t reverted=%t state=%s", state.Injected, state.Reverted, state.State),
+		)
+	}
+}
+
+func cacheInjectionSnapshot(engine *Engine, raw []byte) {
+	result, err := parseChaosResult(raw, engine.ResultName)
+	if err == nil && result.Terminal() {
+		// A terminal injection failure is not the running snapshot. Preserve
+		// any earlier partial Running snapshot and retain this as terminal JSON.
+		engine.RawResult = append([]byte(nil), raw...)
+		return
+	}
+	engine.RunningResult = append([]byte(nil), raw...)
+}
+
+func isNetworkFault(engine *Engine) bool {
+	return engine.Definition.Fault == "pod-network-latency" || engine.Definition.Fault == "pod-network-loss"
+}
+
+func recordHelperCoverage(report *Report, engine *Engine, helpers []HelperPodEvidence) {
+	if !isNetworkFault(engine) {
+		return
+	}
+	key := engine.Definition.Key
+	helperErr := validateHelperCoverage(helpers, engine.Targets)
+	report.Add(key+" helper coverage", helperErr, fmt.Sprintf("mapped %d engine-labelled helper pods to the exact pod/node snapshot", len(helpers)))
+}
+
+func recordNetworkLifecycle(report *Report, engine *Engine, evidenceDir string) {
+	if !isNetworkFault(engine) {
+		return
+	}
+	key := engine.Definition.Key
+	var running, terminal ChaosResult
+	var errs []error
+	if len(engine.RunningResult) == 0 {
+		errs = append(errs, fmt.Errorf("missing running ChaosResult for target lifecycle validation"))
+	} else if parsed, err := parseChaosResult(engine.RunningResult, engine.ResultName); err != nil {
+		errs = append(errs, fmt.Errorf("parse running ChaosResult: %w", err))
+	} else {
+		running = parsed
+	}
+	if len(engine.RawResult) == 0 {
+		errs = append(errs, fmt.Errorf("missing terminal ChaosResult for target lifecycle validation"))
+	} else if parsed, err := parseChaosResult(engine.RawResult, engine.ResultName); err != nil {
+		errs = append(errs, fmt.Errorf("parse terminal ChaosResult: %w", err))
+	} else {
+		terminal = parsed
+	}
+	states, lifecycleErr := networkTargetLifecycle(running, terminal, engine.Targets)
+	errs = append(errs, lifecycleErr)
+	recordTargetLifecycle(report, key, states, errors.Join(errs...))
+	lifecycleJSON, err := json.MarshalIndent(states, "", "  ")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(evidenceDir, "lifecycle-"+key+".json"), append(lifecycleJSON, '\n'), 0o644)
+	}
+	if err != nil {
+		report.Add(key+" lifecycle evidence", err, "")
+	}
+}
+
 func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, api *APIClient, playwright *Playwright) {
 	if err := preflight(ctx, kube); err != nil {
 		report.Add("Litmus/operator preflight", err, "CRDs are proven Established by GitOps installation; API discovery and operator readiness are rechecked here")
@@ -116,24 +190,32 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 			report.Add("OpenFGA fresh tenant/token prevalidation", nil, "fresh object readable; PEP cache TTL expired before timeout window")
 		}
 
-		targets, err := resolveTargets(ctx, cfg, kube, key)
+		targets, err := resolveTargetSnapshot(ctx, cfg, kube, key)
 		if err != nil {
 			report.Add(key+" target snapshot", err, "empty or invalid targets fail closed; no engine applied")
 			break
 		}
-		engine, err := renderEngine(cfg, key, targets)
+		names := targetNames(targets)
+		engine, err := renderEngine(cfg, key, names)
 		if err != nil {
 			report.Add(key+" manifest rendering", err, "")
 			break
 		}
+		engine.Targets = append([]TargetEvidence(nil), targets...)
 		if err := engine.WriteManifests(cfg.EvidenceDir); err != nil {
 			report.Add(key+" evidence setup", err, "")
 			break
 		}
-		targetEvidence, _ := json.MarshalIndent(map[string]any{
-			"engine": engine.Name, "pods": targets, "destinationHosts": engine.Definition.DestinationHosts,
+		targetEvidence, err := json.MarshalIndent(map[string]any{
+			"engine": engine.Name, "pods": names, "targets": targets, "destinationHosts": engine.Definition.DestinationHosts,
 		}, "", "  ")
-		_ = os.WriteFile(filepath.Join(cfg.EvidenceDir, "target-"+key+".json"), append(targetEvidence, '\n'), 0o644)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(cfg.EvidenceDir, "target-"+key+".json"), append(targetEvidence, '\n'), 0o644)
+		}
+		if err != nil {
+			report.Add(key+" target evidence", err, "no engine applied")
+			break
+		}
 		report.Add(key+" target snapshot", nil, string(targetEvidence))
 
 		// Record intent before apply so even a partially successful API write is
@@ -170,6 +252,7 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 		report.Add(key+" engine apply", nil, engine.Name)
 
 		runningRaw, runningErr := waitForResult(ctx, kube, engine, false)
+		cacheInjectionSnapshot(engine, runningRaw)
 		if runningErr != nil {
 			report.Add(key+" injection evidence", runningErr, string(runningRaw))
 			if ui != nil {
@@ -177,7 +260,10 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 				result := ui.Wait()
 				report.Add(key+" Playwright after failed injection", result.Err, result.Output)
 			}
-			archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+			helperEvidence, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+			report.Add(key+" evidence archive", archiveErr, "running/terminal results, helper status, and engine/helper logs")
+			recordHelperCoverage(report, engine, helperEvidence)
+			recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 			break
 		}
 		report.Add(key+" injection evidence", nil, "ChaosResult phase=Running with a nonempty exact target snapshot")
@@ -210,18 +296,25 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 
 		raw, terminalErr := waitForResult(ctx, kube, engine, true)
 		engine.RawResult = raw
-		archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+		helperEvidence, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+		report.Add(key+" evidence archive", archiveErr, "running/terminal results, helper status, and engine/helper logs")
+		recordHelperCoverage(report, engine, helperEvidence)
 		if terminalErr != nil {
 			report.Add(key+" native ChaosResult", terminalErr, string(raw))
+			recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 			break
 		}
 		result, parseErr := parseChaosResult(raw, engine.ResultName)
 		if parseErr != nil {
 			report.Add(key+" native ChaosResult", parseErr, string(raw))
+			recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 			break
 		}
 		score, scoreErr := result.Score()
-		report.Add(key+" resilience score = "+score+"%", scoreErr, "native Litmus probeSuccessPercentage, unchanged")
+		if !cfg.Scenario.Negative && scoreErr == nil {
+			scoreErr = result.RequireFullScore()
+		}
+		report.Add(key+" resilience score = "+score+"%", scoreErr, "native Litmus probeSuccessPercentage, unchanged; positive scenarios require 100%")
 		if cfg.Scenario.Negative {
 			negativeNativeFailed = result.FailedAsExpected()
 			if negativeNativeFailed {
@@ -232,6 +325,7 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 		} else {
 			report.Add(key+" native phase/verdict", result.Passed(), fmt.Sprintf("phase=%s verdict=%s probeSuccessPercentage=%s%%", result.Phase(), result.Verdict(), score))
 		}
+		recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 
 		if report.Failed() {
 			break
@@ -269,6 +363,16 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 	} else {
 		report.Add("domain recovery", nil, "scenario-specific recovery assertions passed")
 	}
+	for _, engine := range engines {
+		if engine.Definition.Key != "nats-outage" || !engine.Applied {
+			continue
+		}
+		pods, err := listPods(recoveryCtx, kube, natsPodSelector)
+		if err == nil {
+			err = reconcileTargetSnapshot(pods, engine.Targets)
+		}
+		report.Add(engine.Definition.Key+" target recovery", err, "exact target pod names, UIDs, nodes, containers, and Ready state match the pre-fault snapshot")
+	}
 	recovery := playwright.Run(recoveryCtx, cfg.Scenario, "recovery", "")
 	report.Add("recovery Playwright @smoke", recovery.Err, recovery.Output)
 	if err := state.WriteEvidence(filepath.Join(cfg.EvidenceDir, "domain-probes.json")); err != nil {
@@ -287,20 +391,51 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 	}
 }
 
-func archiveEngine(ctx context.Context, kube *KubeClient, engine *Engine, evidenceDir string) {
-	for _, dir := range []string{"results", "logs", "engines-live"} {
+func archiveEngine(ctx context.Context, kube *KubeClient, engine *Engine, evidenceDir string) ([]HelperPodEvidence, error) {
+	var errs []error
+	for _, dir := range []string{"results", "logs", "engines-live", "helpers"} {
 		if err := os.MkdirAll(filepath.Join(evidenceDir, dir), 0o755); err != nil {
-			continue
+			errs = append(errs, fmt.Errorf("create evidence directory %s: %w", dir, err))
 		}
 	}
-	if len(engine.RawResult) > 0 {
-		_ = os.WriteFile(filepath.Join(evidenceDir, "results", engine.Definition.Key+".json"), engine.RawResult, 0o644)
+	write := func(relative string, raw []byte) {
+		if err := os.WriteFile(filepath.Join(evidenceDir, relative), raw, 0o644); err != nil {
+			errs = append(errs, fmt.Errorf("write evidence %s: %w", relative, err))
+		}
 	}
-	if raw, err := kube.GetJSON(ctx, "chaosengine", engine.Name); err == nil {
-		_ = os.WriteFile(filepath.Join(evidenceDir, "engines-live", engine.Definition.Key+".json"), raw, 0o644)
+	if len(engine.RunningResult) > 0 {
+		write(filepath.Join("results", engine.Definition.Key+"-running.json"), engine.RunningResult)
+	}
+	if len(engine.RawResult) > 0 {
+		write(filepath.Join("results", engine.Definition.Key+".json"), engine.RawResult)
+	}
+	if raw, err := kube.GetJSON(ctx, "chaosengine", engine.Name); err != nil {
+		errs = append(errs, fmt.Errorf("read live ChaosEngine: %w", err))
+	} else {
+		write(filepath.Join("engines-live", engine.Definition.Key+".json"), raw)
+	}
+	var helpers []HelperPodEvidence
+	rawPods, err := kube.Output(ctx, nil, "get", "pods", "-l", "chaosEngineName="+engine.Name, "-o", "json")
+	if err != nil {
+		errs = append(errs, fmt.Errorf("read helper pods: %w", err))
+	} else {
+		helpers, err = collectHelperEvidence([]byte(rawPods))
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			raw, marshalErr := json.MarshalIndent(helpers, "", "  ")
+			if marshalErr != nil {
+				errs = append(errs, fmt.Errorf("encode helper evidence: %w", marshalErr))
+			} else {
+				write(filepath.Join("helpers", engine.Definition.Key+".json"), append(raw, '\n'))
+			}
+		}
 	}
 	logs, err := kube.Output(ctx, nil, "logs", "-l", "chaosEngineName="+engine.Name, "--all-containers=true", "--prefix=true", "--tail=-1")
-	if err == nil {
-		_ = os.WriteFile(filepath.Join(evidenceDir, "logs", engine.Definition.Key+".log"), []byte(logs), 0o644)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("read engine/helper logs: %w", err))
+	} else {
+		write(filepath.Join("logs", engine.Definition.Key+".log"), []byte(logs))
 	}
+	return helpers, errors.Join(errs...)
 }

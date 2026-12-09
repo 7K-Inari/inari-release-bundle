@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,20 @@ import (
 
 // ChaosResult models the native fields without depending on a moving Go CRD
 // module. Unknown fields remain available in the archived raw JSON.
+type NativeTarget struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	ChaosStatus string `json:"chaosStatus"`
+}
+
+type TargetLifecycle struct {
+	Pod      string `json:"pod"`
+	Node     string `json:"node"`
+	Injected bool   `json:"injected"`
+	Reverted bool   `json:"reverted"`
+	State    string `json:"state"`
+}
+
 type ChaosResult struct {
 	Metadata struct {
 		Name        string            `json:"name"`
@@ -24,6 +39,9 @@ type ChaosResult struct {
 			ProbeSuccessPercentage json.RawMessage `json:"probeSuccessPercentage"`
 			FailStep               string          `json:"failStep"`
 		} `json:"experimentStatus"`
+		History *struct {
+			Targets []NativeTarget `json:"targets"`
+		} `json:"history"`
 	} `json:"status"`
 }
 
@@ -58,6 +76,53 @@ func (r ChaosResult) Running() bool {
 	return r.Phase() == "Running"
 }
 
+func nativeTargetStatuses(result ChaosResult) (map[string]string, error) {
+	statuses := map[string]string{}
+	var errs []error
+	add := func(pod, state, source string) {
+		pod = strings.TrimSpace(pod)
+		state = strings.ToLower(strings.TrimSpace(state))
+		if pod == "" {
+			errs = append(errs, fmt.Errorf("%s native target has an empty pod name", source))
+			return
+		}
+		switch state {
+		case "targeted", "injected", "reverted":
+		default:
+			errs = append(errs, fmt.Errorf("%s native target %q has unknown state %q", source, pod, state))
+			return
+		}
+		if previous, exists := statuses[pod]; exists {
+			if previous != state {
+				errs = append(errs, fmt.Errorf("duplicate native target %q has conflicting states %q and %q", pod, previous, state))
+			}
+			return
+		}
+		statuses[pod] = state
+	}
+	for key, state := range result.Metadata.Annotations {
+		if strings.HasPrefix(key, "pod/") {
+			add(strings.TrimPrefix(key, "pod/"), state, "annotation")
+		}
+	}
+	if result.Status.History != nil {
+		seenHistory := map[string]bool{}
+		for _, target := range result.Status.History.Targets {
+			if target.Kind != "" && !strings.EqualFold(target.Kind, "pod") {
+				continue
+			}
+			name := strings.TrimSpace(target.Name)
+			if seenHistory[name] {
+				errs = append(errs, fmt.Errorf("duplicate native target %q in history", name))
+				continue
+			}
+			seenHistory[name] = true
+			add(name, target.ChaosStatus, "history")
+		}
+	}
+	return statuses, errors.Join(errs...)
+}
+
 // duringReady prevents Litmus's start-of-test Running phase from releasing
 // network assertions before every snapshotted target is actually injected.
 func duringReady(result ChaosResult, engine *Engine) bool {
@@ -69,13 +134,87 @@ func duringReady(result ChaosResult, engine *Engine) bool {
 		if len(engine.TargetPods) == 0 {
 			return false
 		}
+		statuses, err := nativeTargetStatuses(result)
+		if err != nil || len(statuses) != len(engine.TargetPods) {
+			return false
+		}
+		seen := map[string]bool{}
 		for _, pod := range engine.TargetPods {
-			if result.Metadata.Annotations["pod/"+pod] != "injected" {
+			if seen[pod] || statuses[pod] != "injected" {
 				return false
 			}
+			seen[pod] = true
 		}
 	}
 	return true
+}
+
+func networkTargetLifecycle(running, terminal ChaosResult, targets []TargetEvidence) ([]TargetLifecycle, error) {
+	states := make([]TargetLifecycle, 0, len(targets))
+	var errs []error
+	if !running.Running() {
+		errs = append(errs, fmt.Errorf("injection snapshot phase=%q, want Running", running.Phase()))
+	}
+	if !terminal.Terminal() {
+		errs = append(errs, fmt.Errorf("terminal snapshot phase=%q is not terminal", terminal.Phase()))
+	}
+	runningStatuses, runningErr := nativeTargetStatuses(running)
+	terminalStatuses, terminalErr := nativeTargetStatuses(terminal)
+	if runningErr != nil {
+		errs = append(errs, runningErr)
+	}
+	if terminalErr != nil {
+		errs = append(errs, terminalErr)
+	}
+	expected := map[string]bool{}
+	for _, target := range targets {
+		if expected[target.Pod] {
+			errs = append(errs, fmt.Errorf("duplicate snapshotted target %q", target.Pod))
+		}
+		expected[target.Pod] = true
+	}
+	for source, statuses := range map[string]map[string]string{"injection": runningStatuses, "terminal": terminalStatuses} {
+		for pod := range statuses {
+			if !expected[pod] {
+				errs = append(errs, fmt.Errorf("unexpected native target pod %q in %s snapshot", pod, source))
+			}
+		}
+	}
+	for _, target := range targets {
+		state := TargetLifecycle{Pod: target.Pod, Node: target.Node}
+		state.Injected = runningStatuses[target.Pod] == "injected"
+		state.Reverted = terminalStatuses[target.Pod] == "reverted"
+		switch {
+		case state.Injected && state.Reverted:
+			state.State = "complete"
+		case state.Injected:
+			state.State = "revert-error"
+		case terminal.Phase() == "Error" || terminal.Verdict() == "Error":
+			state.State = "injection-error"
+		default:
+			state.State = "not-injected"
+		}
+		states = append(states, state)
+		if state.State != "complete" {
+			errs = append(errs, fmt.Errorf("target %s@%s state=%s injected=%t reverted=%t", state.Pod, state.Node, state.State, state.Injected, state.Reverted))
+		}
+	}
+	return states, errors.Join(errs...)
+}
+
+func (r ChaosResult) RequireFullScore() error {
+	score, err := r.Score()
+	if err != nil {
+		return err
+	}
+	value, err := strconv.ParseFloat(score, 64)
+	if err != nil {
+		return fmt.Errorf("probeSuccessPercentage: %w", err)
+	}
+	if value != 100 {
+		return fmt.Errorf("probeSuccessPercentage=%s%%, want 100%%", score)
+	}
+	return nil
 }
 
 func (r ChaosResult) Score() (string, error) {
