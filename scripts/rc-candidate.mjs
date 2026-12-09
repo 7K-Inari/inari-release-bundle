@@ -725,6 +725,17 @@ export function normalizeChartYaml(text) {
   return lines.join("\n");
 }
 
+export function normalizeChartLock(text) {
+  let replaced = 0;
+  const lines = text.split("\n").map((line) => {
+    if (!/^generated:/.test(line)) return line;
+    replaced += 1;
+    return 'generated: "1970-01-01T00:00:00Z"';
+  });
+  if (replaced !== 1) throw new Error("Chart.lock: expected exactly one generated timestamp");
+  return lines.join("\n");
+}
+
 function makeIo(bundleRoot) {
   const run = async (command, args, options = {}) => {
     const { stdout } = await execFile(command, args, { maxBuffer: 16 * 1024 * 1024, ...options });
@@ -755,6 +766,16 @@ function makeIo(bundleRoot) {
       // Match the real publisher before hashing either package. Dependencies
       // are functional content and therefore remain in the normalized digest.
       await run("helm", ["dependency", "build", chartDirectory]);
+      // Helm writes the current time into an otherwise reproducible Chart.lock.
+      // Pin only that nonfunctional field; dependency selections and their lock
+      // digest remain hashed. Apply this to both package modes so candidate IDs
+      // are stable before publication as well as across scheduled RC reruns.
+      const chartLock = join(chartDirectory, "Chart.lock");
+      try {
+        await writeFile(chartLock, normalizeChartLock(await readFile(chartLock, "utf8")));
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
       // Git archive and dependency downloads otherwise leak commit/current
       // timestamps into Helm's tar entries. Normalize metadata before hashing
       // so identical immutable content is reproducible across attempts and
