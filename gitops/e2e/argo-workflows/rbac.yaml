@@ -69,6 +69,12 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "list", "watch"]
+  # HA(b) restarts exactly the server Deployment under traffic. Rollout
+  # restart patches pod-template metadata; grant no other Deployment mutation.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["inari-server"]
+    verbs: ["patch"]
   # HA(c)/(b) disruption assertions inspect the server PDB.
   - apiGroups: ["policy"]
     resources: ["poddisruptionbudgets"]
