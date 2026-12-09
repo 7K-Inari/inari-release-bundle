@@ -224,6 +224,35 @@ func TestNetworkTargetEvidence(t *testing.T) {
 	}
 }
 
+func TestTargetRecoveryReconciliation(t *testing.T) {
+	expected := lifecycleTargets()
+	pods := []Pod{
+		evidencePod("nats-0", "uid-0", "k8s-worker-1"),
+		evidencePod("nats-1", "uid-1", "k8s-worker-2"),
+		evidencePod("nats-2", "uid-2", "k8s-worker-3"),
+	}
+	if err := reconcileTargetSnapshot(pods, expected); err != nil {
+		t.Fatalf("unchanged Ready targets rejected: %v", err)
+	}
+	for _, tt := range []struct {
+		name   string
+		mutate func([]Pod) []Pod
+		want   string
+	}{
+		{name: "missing", mutate: func(p []Pod) []Pod { return p[:2] }, want: "count"},
+		{name: "not ready", mutate: func(p []Pod) []Pod { p[0].Status.Phase = "Pending"; return p }, want: "Ready"},
+		{name: "replaced", mutate: func(p []Pod) []Pod { p[0].Metadata.UID = "new-uid"; return p }, want: "UID"},
+		{name: "moved", mutate: func(p []Pod) []Pod { p[0].Spec.NodeName = "k8s-worker-2"; return p }, want: "node"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			copyOfPods := append([]Pod(nil), pods...)
+			if err := reconcileTargetSnapshot(tt.mutate(copyOfPods), expected); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error=%v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestNetworkTargetCoverage(t *testing.T) {
 	valid := []TargetEvidence{
 		{Pod: "nats-0", UID: "uid-0", Node: "k8s-worker-1", Container: "nats"},

@@ -106,6 +106,8 @@ type engineDefinition struct {
 	Playwright       bool
 }
 
+const natsPodSelector = "app.kubernetes.io/name=nats,app.kubernetes.io/instance=nats,app.kubernetes.io/component=nats"
+
 var engineRegistry = map[string]engineDefinition{
 	"cnpg-primary-delete": {Key: "cnpg-primary-delete", Fault: "pod-delete", DurationSeconds: 120, TargetContainer: "postgres", Playwright: true},
 	"keycloak-latency":    {Key: "keycloak-latency", Fault: "pod-network-latency", DurationSeconds: 120, TargetContainer: "server", DestinationHosts: "keycloak-service.inari-e2e.svc.cluster.local", LatencyMS: 250, Playwright: true},
@@ -584,6 +586,40 @@ func targetNames(targets []TargetEvidence) []string {
 	return names
 }
 
+func reconcileTargetSnapshot(pods []Pod, expected []TargetEvidence) error {
+	if len(pods) != len(expected) {
+		return fmt.Errorf("recovered target count=%d, want %d", len(pods), len(expected))
+	}
+	current := make(map[string]Pod, len(pods))
+	for _, pod := range pods {
+		if _, exists := current[pod.Metadata.Name]; exists {
+			return fmt.Errorf("duplicate recovered target pod %q", pod.Metadata.Name)
+		}
+		current[pod.Metadata.Name] = pod
+	}
+	var errs []error
+	for _, target := range expected {
+		pod, exists := current[target.Pod]
+		if !exists {
+			errs = append(errs, fmt.Errorf("recovered target %s is missing", target.Pod))
+			continue
+		}
+		if pod.Metadata.UID != target.UID {
+			errs = append(errs, fmt.Errorf("recovered target %s UID=%q, want original UID %q", target.Pod, pod.Metadata.UID, target.UID))
+		}
+		if pod.Spec.NodeName != target.Node {
+			errs = append(errs, fmt.Errorf("recovered target %s node=%q, want %q", target.Pod, pod.Spec.NodeName, target.Node))
+		}
+		if !pod.Ready() {
+			errs = append(errs, fmt.Errorf("recovered target %s is not Ready", target.Pod))
+		}
+		if !pod.HasContainer(target.Container) {
+			errs = append(errs, fmt.Errorf("recovered target %s has no %q container", target.Pod, target.Container))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func validateTargetCoverage(key string, targets []TargetEvidence) error {
 	if key != "nats-outage" {
 		return nil
@@ -654,7 +690,7 @@ func resolveTargetSnapshot(ctx context.Context, cfg Config, kube *KubeClient, ke
 		return nil, fmt.Errorf("CNPG primary %s is absent from the e2e pod snapshot", cluster.Status.CurrentPrimary)
 	}
 	if key == "nats-outage" {
-		pods, err := listPods(ctx, kube, "app.kubernetes.io/name=nats,app.kubernetes.io/instance=nats,app.kubernetes.io/component=nats")
+		pods, err := listPods(ctx, kube, natsPodSelector)
 		if err != nil {
 			return nil, err
 		}

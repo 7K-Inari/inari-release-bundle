@@ -325,6 +325,16 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 	} else {
 		report.Add("domain recovery", nil, "scenario-specific recovery assertions passed")
 	}
+	for _, engine := range engines {
+		if engine.Definition.Key != "nats-outage" || !engine.Applied {
+			continue
+		}
+		pods, err := listPods(recoveryCtx, kube, natsPodSelector)
+		if err == nil {
+			err = reconcileTargetSnapshot(pods, engine.Targets)
+		}
+		report.Add(engine.Definition.Key+" target recovery", err, "exact target pod names, UIDs, nodes, containers, and Ready state match the pre-fault snapshot")
+	}
 	recovery := playwright.Run(recoveryCtx, cfg.Scenario, "recovery", "")
 	report.Add("recovery Playwright @smoke", recovery.Err, recovery.Output)
 	if err := state.WriteEvidence(filepath.Join(cfg.EvidenceDir, "domain-probes.json")); err != nil {
