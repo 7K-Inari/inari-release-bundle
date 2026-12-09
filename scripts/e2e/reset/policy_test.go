@@ -73,6 +73,41 @@ func TestBackupSchedulesAndCredentialsAreFailClosed(t *testing.T) {
 	}
 }
 
+func TestResetWorkflowCoordinatesSourceLockDRAndEvidence(t *testing.T) {
+	workflow := resetRepoFile(t, "gitops", "e2e", "argo-workflows", "workflowtemplate-e2e-nightly-reset.yaml")
+	for _, required := range []string{
+		"name: e2e-env-lock",
+		"key: workflows",
+		"serviceAccountName: e2e-nightly-reset",
+		"git rev-parse FETCH_HEAD",
+		"name: dr-restored-content",
+		"name: reenable",
+		"name: ginkgo-smoke",
+		"name: playwright-smoke",
+		"--ginkgo.label-filter=smoke",
+		`--grep "@smoke"`,
+		"semaphore.json",
+		"run-outcome.xml",
+		"dr-values.yaml",
+	} {
+		if !strings.Contains(workflow, required) {
+			t.Errorf("reset workflow missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"selfHeal: false", "targetImmediate", "kind: ClusterRole", "argocd app", "patch application", "mode=weekly", "weekly-suite=all"} {
+		if strings.Contains(workflow, forbidden) {
+			t.Errorf("reset workflow contains forbidden behavior %q", forbidden)
+		}
+	}
+	recoverAt := strings.Index(workflow, "name: recover")
+	drAt := strings.Index(workflow, "name: dr-restored-content")
+	reenableAt := strings.Index(workflow, "name: reenable")
+	seedAt := strings.Index(workflow, "name: seed")
+	if recoverAt < 0 || drAt <= recoverAt || reenableAt <= drAt || seedAt <= reenableAt {
+		t.Fatalf("recover -> DR -> re-enable -> seed ordering is not explicit")
+	}
+}
+
 func TestResetRemainsSuspendedAndNamespaced(t *testing.T) {
 	cron := resetRepoFile(t, "gitops", "e2e", "argo-workflows", "cronworkflow-nightly-reset.yaml")
 	if !regexp.MustCompile(`(?m)^\s+suspend: true$`).MatchString(cron) {
