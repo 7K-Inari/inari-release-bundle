@@ -22,6 +22,7 @@ permissions:
   actions: read
   contents: read
   packages: read
+  pull-requests: write
 
 concurrency:
   group: e2e-weekly
