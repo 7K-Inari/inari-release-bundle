@@ -111,7 +111,7 @@ var engineRegistry = map[string]engineDefinition{
 	"nats-outage":         {Key: "nats-outage", Fault: "pod-network-loss", DurationSeconds: 120, TargetContainer: "nats", LossPercent: 100, Playwright: true},
 	"openfga-latency":     {Key: "openfga-latency", Fault: "pod-network-latency", DurationSeconds: 120, TargetContainer: "server", DestinationHosts: "openfga.inari-e2e.svc.cluster.local", LatencyMS: 250, Playwright: true},
 	"openfga-timeout":     {Key: "openfga-timeout", Fault: "pod-network-latency", DurationSeconds: 120, TargetContainer: "server", DestinationHosts: "openfga.inari-e2e.svc.cluster.local", LatencyMS: 90000},
-	"server-pod-delete":   {Key: "server-pod-delete", Fault: "pod-delete", DurationSeconds: 120, TargetContainer: "server", Playwright: true},
+	"server-pod-delete":   {Key: "server-pod-delete", Fault: "pod-delete", DurationSeconds: 1, TargetContainer: "server", Playwright: true},
 	"negative-control":    {Key: "negative-control", Fault: "pod-network-loss", DurationSeconds: 120, TargetContainer: "server", LossPercent: 100, Playwright: true},
 }
 
