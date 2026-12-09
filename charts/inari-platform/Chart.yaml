@@ -6,8 +6,8 @@ description: >-
   hooks), and the declared inari-agent compatibility range. Installed via ArgoCD
   from gitops/; consumed as an OCI chart from oci://ghcr.io/7k-inari/charts.
 type: application
-version: 0.5.0  # x-release-please-version
-appVersion: 0.2.0  # x-release-please-version
+version: 0.6.0-rc.1 # x-release-please-version
+appVersion: 0.2.0 # x-release-please-version
 keywords:
   - inari
   - idp
