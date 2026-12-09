@@ -113,6 +113,7 @@ check "resolve and exit both enrich final candidate evidence" bash -c '[ "$(grep
 check "kubeproxy signature is verified by digest" grep -q 'inari-kubeproxy@\$KUBEPROXY_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "upgrade inputs are not interpolated into shell source" not_in 'upgrade-from-(server|console)-(ref|image)=\$\{\{' .github/workflows/e2e-candidate.yaml
 check "every caller grants first-attempt artifact reads" bash -c 'for f in .github/workflows/release-e2e.yaml .github/workflows/e2e-nightly.yaml .github/workflows/e2e-weekly.yaml .github/workflows/e2e-upgrade.yaml .github/workflows/e2e-candidate.yaml; do grep -q "^  actions: read" "$f" || exit 1; done'
+check "every caller grants the shared candidate PR permission" bash -c 'for f in .github/workflows/release-e2e.yaml .github/workflows/e2e-nightly.yaml .github/workflows/e2e-weekly.yaml .github/workflows/e2e-upgrade.yaml .github/workflows/e2e-candidate.yaml; do grep -q "^  pull-requests: write" "$f" || exit 1; done'
 check "fresh-check chart hashes build package dependencies" grep -q '"dependency", "build"' scripts/rc-candidate.mjs
 check "scheduled modes skip only when the RC channel is inactive" grep -q 'RC channel inactive' .github/workflows/e2e-candidate.yaml
 check "scheduled resolution depends on the channel-state gate" grep -q 'needs: channel-state' .github/workflows/e2e-candidate.yaml
