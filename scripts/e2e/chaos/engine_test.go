@@ -114,15 +114,26 @@ type recordedCommand struct {
 	args []string
 }
 
+type fakeRunnerStep struct {
+	output string
+	err    error
+}
+
 type fakeRunner struct {
 	commands  []recordedCommand
 	output    string
 	responses map[string]string
 	err       error
+	steps     []fakeRunnerStep
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, _ []byte, name string, args ...string) (string, error) {
 	f.commands = append(f.commands, recordedCommand{name: name, args: append([]string(nil), args...)})
+	if len(f.steps) > 0 {
+		step := f.steps[0]
+		f.steps = f.steps[1:]
+		return step.output, step.err
+	}
 	joined := strings.Join(args, " ")
 	for match, output := range f.responses {
 		if strings.Contains(joined, match) {
@@ -225,6 +236,84 @@ func TestCacheInjectionSnapshotSeparatesTerminalEvidence(t *testing.T) {
 	}
 	if string(engine.RawResult) != string(terminalRaw) {
 		t.Fatalf("terminal evidence=%s, want %s", engine.RawResult, terminalRaw)
+	}
+}
+
+func TestTerminalInjectionFailureArchivesRunningAndTerminalEvidence(t *testing.T) {
+	running := nativeResult(t, "Running", "Awaited", "Awaited", map[string]string{
+		"pod/nats-0": "targeted", "pod/nats-1": "injected", "pod/nats-2": "injected",
+	}, nil)
+	terminal := nativeResult(t, "Error", "Error", "0", nil, nativeHistory(map[string]string{
+		"nats-0": "targeted", "nats-1": "reverted", "nats-2": "reverted",
+	}))
+	runningRaw, err := json.Marshal(running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalRaw, err := json.Marshal(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{
+		steps: []fakeRunnerStep{{output: string(runningRaw)}, {output: string(terminalRaw)}},
+		responses: map[string]string{
+			"get chaosengine": `{"status":{}}`,
+			"get pods":        helperPodsJSON,
+			"logs":            "runner/helper logs",
+		},
+	}
+	kube := &KubeClient{Binary: "kubectl", Namespace: e2eNamespace, Runner: runner}
+	engine := &Engine{
+		Definition: engineDefinition{Key: "nats-outage", Fault: "pod-network-loss"},
+		Name:       "engine-1",
+		ResultName: "engine-result",
+		TargetPods: targetNames(lifecycleTargets()),
+		Targets:    lifecycleTargets(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	got, err := waitForResult(ctx, kube, engine, false)
+	if err == nil || !strings.Contains(err.Error(), "before the injection gate") || string(got) != string(terminalRaw) {
+		t.Fatalf("terminal result=%s error=%v", got, err)
+	}
+	cacheInjectionSnapshot(engine, got)
+	if string(engine.RunningResult) != string(runningRaw) || string(engine.RawResult) != string(terminalRaw) {
+		t.Fatalf("cached running=%s terminal=%s", engine.RunningResult, engine.RawResult)
+	}
+	dir := t.TempDir()
+	helpers, err := archiveEngine(ctx, kube, engine, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]byte{
+		"nats-outage-running.json": runningRaw,
+		"nats-outage.json":         terminalRaw,
+	} {
+		raw, err := os.ReadFile(filepath.Join(dir, "results", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != string(want) {
+			t.Fatalf("archived %s=%s, want %s", name, raw, want)
+		}
+	}
+	report := &Report{Scenario: "nats-outage"}
+	recordHelperCoverage(report, engine, helpers)
+	recordNetworkLifecycle(report, engine, dir)
+	if !report.Failed() {
+		t.Fatal("partial terminal injection failure was not retained as a report failure")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "lifecycle-nats-outage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states []TargetLifecycle
+	if err := json.Unmarshal(raw, &states); err != nil {
+		t.Fatal(err)
+	}
+	byPod := lifecycleByPod(states)
+	if byPod["nats-0"].State != "injection-error" || byPod["nats-1"].State != "complete" || byPod["nats-2"].State != "complete" {
+		t.Fatalf("unexpected lifecycle evidence: %s", raw)
 	}
 }
 
@@ -387,14 +476,14 @@ const helperPodsJSON = `{
       "metadata": {"name": "helper-0", "uid": "helper-uid-0", "labels": {"app": "loss-helper-a"}},
       "spec": {
         "nodeName": "k8s-worker-1",
-        "volumes": [{"name": "cri-socket", "hostPath": {"path": "/run/k3s/containerd/containerd.sock"}}],
+        "volumes": [{"name": "cri-socket", "hostPath": {"path": "/run/k3s/containerd/containerd.sock"}}, {"name": "credentials", "secret": {"secretName": "do-not-archive-secret"}}],
         "containers": [{
           "name": "loss", "image": "go-runner:3.31.0",
           "env": [
             {"name": "TARGETS", "value": "nats-0:inari-e2e:nats:false"},
             {"name": "CONTAINER_RUNTIME", "value": "containerd"},
             {"name": "SOCKET_PATH", "value": "/run/k3s/containerd/containerd.sock"},
-            {"name": "PASSWORD", "value": "do-not-archive"}
+            {"name": "PASSWORD", "value": "do-not-archive", "valueFrom": {"secretKeyRef": {"name": "do-not-archive-secret", "key": "token"}}}
           ],
           "volumeMounts": [{"name": "cri-socket", "mountPath": "/run/k3s/containerd/containerd.sock"}]
         }]
@@ -501,10 +590,38 @@ func TestHelperCoverageRequiresEveryWorkerTarget(t *testing.T) {
 	if err := validateHelperCoverage(missing, lifecycleTargets()); err == nil || !strings.Contains(err.Error(), "nats-0") || !strings.Contains(err.Error(), "k8s-worker-1") {
 		t.Fatalf("missing helper error=%v, want target and worker", err)
 	}
-	wrongSocket := append([]HelperPodEvidence(nil), helpers...)
-	wrongSocket[0].SocketHostPath = "/run/containerd/containerd.sock"
-	if err := validateHelperCoverage(wrongSocket, lifecycleTargets()); err == nil || !strings.Contains(err.Error(), "socket") {
-		t.Fatalf("socket mismatch error=%v", err)
+	cloneHelpers := func() []HelperPodEvidence {
+		cloned := append([]HelperPodEvidence(nil), helpers...)
+		for i := range cloned {
+			cloned[i].Containers = append([]ContainerEvidence(nil), helpers[i].Containers...)
+		}
+		return cloned
+	}
+	for _, tt := range []struct {
+		name   string
+		mutate func([]HelperPodEvidence)
+		want   string
+	}{
+		{name: "wrong socket hostPath", mutate: func(h []HelperPodEvidence) { h[0].SocketHostPath = "/run/containerd/containerd.sock" }, want: "socket"},
+		{name: "missing helper phase", mutate: func(h []HelperPodEvidence) { h[0].Phase = "" }, want: "phase"},
+		{name: "missing running imageID", mutate: func(h []HelperPodEvidence) { h[0].Containers[0].ImageID = "" }, want: "imageID"},
+		{name: "missing waiting reason", mutate: func(h []HelperPodEvidence) { h[1].Containers[0].Reason = "" }, want: "waiting reason"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mutated := cloneHelpers()
+			tt.mutate(mutated)
+			if err := validateHelperCoverage(mutated, lifecycleTargets()); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error=%v, want substring %q", err, tt.want)
+			}
+		})
+	}
+	withoutSocketMount := strings.Replace(helperPodsJSON, `"volumeMounts": [{"name": "cri-socket", "mountPath": "/run/k3s/containerd/containerd.sock"}]`, `"volumeMounts": []`, 1)
+	withoutMountHelpers, err := collectHelperEvidence([]byte(withoutSocketMount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHelperCoverage(withoutMountHelpers, lifecycleTargets()); err == nil || !strings.Contains(err.Error(), "socket") {
+		t.Fatalf("unmounted socket error=%v, want socket evidence failure", err)
 	}
 }
 
@@ -552,5 +669,27 @@ func TestArchiveEngineReportsEvidenceErrors(t *testing.T) {
 	engine := &Engine{Definition: engineDefinition{Key: "nats-outage"}, Name: "engine-1", RawResult: []byte(`{}`)}
 	if _, err := archiveEngine(context.Background(), kube, engine, t.TempDir()); err == nil || !strings.Contains(err.Error(), "kubectl evidence read failed") {
 		t.Fatalf("archive error=%v, want evidence read failure", err)
+	}
+}
+
+func TestArchiveEngineReportsEvidenceWriteFailures(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "results"), []byte("blocks the results directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{responses: map[string]string{
+		"get chaosengine": `{"status":{}}`,
+		"get pods":        helperPodsJSON,
+		"logs":            "runner/helper logs",
+	}}
+	kube := &KubeClient{Binary: "kubectl", Namespace: e2eNamespace, Runner: runner}
+	engine := &Engine{
+		Definition:    engineDefinition{Key: "nats-outage"},
+		Name:          "engine-1",
+		RunningResult: []byte(`{"phase":"Running"}`),
+		RawResult:     []byte(`{"phase":"Completed"}`),
+	}
+	if _, err := archiveEngine(context.Background(), kube, engine, dir); err == nil || !strings.Contains(err.Error(), "results") {
+		t.Fatalf("archive error=%v, want visible results write/setup failure", err)
 	}
 }

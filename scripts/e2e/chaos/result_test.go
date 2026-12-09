@@ -48,6 +48,25 @@ func TestNetworkDuringChecksWaitForEveryTargetInjection(t *testing.T) {
 	}
 }
 
+func TestNetworkDuringChecksRejectInvalidTargetSets(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		targetPods  []string
+		annotations map[string]string
+	}{
+		{name: "unexpected native target", targetPods: targetNames(lifecycleTargets()), annotations: map[string]string{"pod/nats-0": "injected", "pod/nats-1": "injected", "pod/nats-2": "injected", "pod/other": "injected"}},
+		{name: "duplicate expected target", targetPods: []string{"nats-0", "nats-0", "nats-1", "nats-2"}, annotations: injectedAnnotations()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			engine := &Engine{Definition: engineDefinition{Fault: "pod-network-loss"}, TargetPods: tt.targetPods}
+			result := nativeResult(t, "Running", "Awaited", "Awaited", tt.annotations, nil)
+			if duringReady(result, engine) {
+				t.Fatal("invalid native target set released during-fault checks")
+			}
+		})
+	}
+}
+
 func TestChaosResultValidation(t *testing.T) {
 	tests := []struct {
 		name string
@@ -227,6 +246,7 @@ func TestNetworkTargetSetRejectsDuplicateAndExtraPods(t *testing.T) {
 		want    string
 	}{
 		{name: "duplicate", history: append(revertedHistory(), map[string]string{"name": "nats-0", "kind": "pod", "chaosStatus": "injected"}), want: "duplicate"},
+		{name: "whitespace duplicate", history: append(revertedHistory(), map[string]string{"name": " nats-0 ", "kind": "pod", "chaosStatus": "reverted"}), want: "duplicate"},
 		{name: "extra", history: append(revertedHistory(), map[string]string{"name": "other", "kind": "pod", "chaosStatus": "reverted"}), want: "unexpected"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -448,7 +448,7 @@ func collectHelperEvidence(raw []byte) ([]HelperPodEvidence, error) {
 			}
 		}
 		for _, volume := range pod.Spec.Volumes {
-			if (volumeNames[volume.Name] || volume.Name == "cri-socket") && volume.HostPath != nil {
+			if volumeNames[volume.Name] && volume.HostPath != nil {
 				helper.SocketHostPath = volume.HostPath.Path
 				break
 			}
@@ -510,6 +510,9 @@ func validateHelperCoverage(helpers []HelperPodEvidence, targets []TargetEvidenc
 			if helper.Pod == "" || helper.UID == "" {
 				errs = append(errs, fmt.Errorf("helper for target %s@%s lacks pod name or UID", target.Pod, target.Node))
 			}
+			if helper.Phase == "" {
+				errs = append(errs, fmt.Errorf("helper %s for target %s lacks phase evidence", helper.Pod, target.Pod))
+			}
 			if helper.ContainerRuntime == "" {
 				errs = append(errs, fmt.Errorf("helper %s for target %s lacks container runtime", helper.Pod, target.Pod))
 			}
@@ -524,6 +527,16 @@ func validateHelperCoverage(helpers []HelperPodEvidence, targets []TargetEvidenc
 			for _, container := range helper.Containers {
 				if container.Image == "" {
 					errs = append(errs, fmt.Errorf("helper %s container %s lacks image evidence", helper.Pod, container.Name))
+				}
+				switch container.State {
+				case "running", "terminated":
+					if container.ImageID == "" {
+						errs = append(errs, fmt.Errorf("helper %s %s container %s lacks imageID evidence", helper.Pod, container.State, container.Name))
+					}
+				case "waiting":
+					if container.Reason == "" {
+						errs = append(errs, fmt.Errorf("helper %s container %s lacks waiting reason evidence", helper.Pod, container.Name))
+					}
 				}
 			}
 		}

@@ -111,12 +111,13 @@ func nativeTargetStatuses(result ChaosResult) (map[string]string, error) {
 			if target.Kind != "" && !strings.EqualFold(target.Kind, "pod") {
 				continue
 			}
-			if seenHistory[target.Name] {
-				errs = append(errs, fmt.Errorf("duplicate native target %q in history", target.Name))
+			name := strings.TrimSpace(target.Name)
+			if seenHistory[name] {
+				errs = append(errs, fmt.Errorf("duplicate native target %q in history", name))
 				continue
 			}
-			seenHistory[target.Name] = true
-			add(target.Name, target.ChaosStatus, "history")
+			seenHistory[name] = true
+			add(name, target.ChaosStatus, "history")
 		}
 	}
 	return statuses, errors.Join(errs...)
@@ -134,13 +135,15 @@ func duringReady(result ChaosResult, engine *Engine) bool {
 			return false
 		}
 		statuses, err := nativeTargetStatuses(result)
-		if err != nil {
+		if err != nil || len(statuses) != len(engine.TargetPods) {
 			return false
 		}
+		seen := map[string]bool{}
 		for _, pod := range engine.TargetPods {
-			if statuses[pod] != "injected" {
+			if seen[pod] || statuses[pod] != "injected" {
 				return false
 			}
+			seen[pod] = true
 		}
 	}
 	return true
