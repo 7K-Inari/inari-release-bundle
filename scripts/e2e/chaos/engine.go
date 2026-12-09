@@ -133,6 +133,7 @@ type Engine struct {
 	Experiment        []byte
 	ExperimentApplied bool
 	Applied           bool
+	RunningResult     []byte
 	RawResult         []byte
 }
 

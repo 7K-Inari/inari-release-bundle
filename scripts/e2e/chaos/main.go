@@ -70,6 +70,23 @@ func finish(report *Report, outDir, evidenceDir string, stdout io.Writer) int {
 	return 0
 }
 
+func recordTargetLifecycle(report *Report, key string, states []TargetLifecycle, lifecycleErr error) {
+	if lifecycleErr != nil {
+		report.Add(key+" native target set", lifecycleErr, "per-target native lifecycle is invalid or incomplete")
+	}
+	for _, state := range states {
+		var err error
+		if state.State != "complete" {
+			err = fmt.Errorf("target %s@%s state=%s", state.Pod, state.Node, state.State)
+		}
+		report.Add(
+			key+" target "+state.Pod+"@"+state.Node+" lifecycle",
+			err,
+			fmt.Sprintf("injected=%t reverted=%t state=%s", state.Injected, state.Reverted, state.State),
+		)
+	}
+}
+
 func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, api *APIClient, playwright *Playwright) {
 	if err := preflight(ctx, kube); err != nil {
 		report.Add("Litmus/operator preflight", err, "CRDs are proven Established by GitOps installation; API discovery and operator readiness are rechecked here")
@@ -178,6 +195,7 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 		report.Add(key+" engine apply", nil, engine.Name)
 
 		runningRaw, runningErr := waitForResult(ctx, kube, engine, false)
+		engine.RunningResult = append([]byte(nil), runningRaw...)
 		if runningErr != nil {
 			report.Add(key+" injection evidence", runningErr, string(runningRaw))
 			if ui != nil {
@@ -229,7 +247,10 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 			break
 		}
 		score, scoreErr := result.Score()
-		report.Add(key+" resilience score = "+score+"%", scoreErr, "native Litmus probeSuccessPercentage, unchanged")
+		if !cfg.Scenario.Negative && scoreErr == nil {
+			scoreErr = result.RequireFullScore()
+		}
+		report.Add(key+" resilience score = "+score+"%", scoreErr, "native Litmus probeSuccessPercentage, unchanged; positive scenarios require 100%")
 		if cfg.Scenario.Negative {
 			negativeNativeFailed = result.FailedAsExpected()
 			if negativeNativeFailed {
@@ -239,6 +260,29 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 			}
 		} else {
 			report.Add(key+" native phase/verdict", result.Passed(), fmt.Sprintf("phase=%s verdict=%s probeSuccessPercentage=%s%%", result.Phase(), result.Verdict(), score))
+		}
+
+		if engine.Definition.Fault == "pod-network-latency" || engine.Definition.Fault == "pod-network-loss" {
+			var states []TargetLifecycle
+			var lifecycleErr error
+			if len(engine.RunningResult) == 0 {
+				lifecycleErr = fmt.Errorf("missing running ChaosResult for target lifecycle validation")
+			} else {
+				running, err := parseChaosResult(engine.RunningResult, engine.ResultName)
+				if err != nil {
+					lifecycleErr = fmt.Errorf("parse running ChaosResult: %w", err)
+				} else {
+					states, lifecycleErr = networkTargetLifecycle(running, result, engine.Targets)
+				}
+			}
+			recordTargetLifecycle(report, key, states, lifecycleErr)
+			lifecycleJSON, err := json.MarshalIndent(states, "", "  ")
+			if err == nil {
+				err = os.WriteFile(filepath.Join(cfg.EvidenceDir, "lifecycle-"+key+".json"), append(lifecycleJSON, '\n'), 0o644)
+			}
+			if err != nil {
+				report.Add(key+" lifecycle evidence", err, "")
+			}
 		}
 
 		if report.Failed() {
