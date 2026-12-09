@@ -87,6 +87,63 @@ func recordTargetLifecycle(report *Report, key string, states []TargetLifecycle,
 	}
 }
 
+func cacheInjectionSnapshot(engine *Engine, raw []byte) {
+	result, err := parseChaosResult(raw, engine.ResultName)
+	if err == nil && result.Terminal() {
+		// A terminal injection failure is not the running snapshot. Preserve
+		// any earlier partial Running snapshot and retain this as terminal JSON.
+		engine.RawResult = append([]byte(nil), raw...)
+		return
+	}
+	engine.RunningResult = append([]byte(nil), raw...)
+}
+
+func isNetworkFault(engine *Engine) bool {
+	return engine.Definition.Fault == "pod-network-latency" || engine.Definition.Fault == "pod-network-loss"
+}
+
+func recordHelperCoverage(report *Report, engine *Engine, helpers []HelperPodEvidence) {
+	if !isNetworkFault(engine) {
+		return
+	}
+	key := engine.Definition.Key
+	helperErr := validateHelperCoverage(helpers, engine.Targets)
+	report.Add(key+" helper coverage", helperErr, fmt.Sprintf("mapped %d engine-labelled helper pods to the exact pod/node snapshot", len(helpers)))
+}
+
+func recordNetworkLifecycle(report *Report, engine *Engine, evidenceDir string) {
+	if !isNetworkFault(engine) {
+		return
+	}
+	key := engine.Definition.Key
+	var running, terminal ChaosResult
+	var errs []error
+	if len(engine.RunningResult) == 0 {
+		errs = append(errs, fmt.Errorf("missing running ChaosResult for target lifecycle validation"))
+	} else if parsed, err := parseChaosResult(engine.RunningResult, engine.ResultName); err != nil {
+		errs = append(errs, fmt.Errorf("parse running ChaosResult: %w", err))
+	} else {
+		running = parsed
+	}
+	if len(engine.RawResult) == 0 {
+		errs = append(errs, fmt.Errorf("missing terminal ChaosResult for target lifecycle validation"))
+	} else if parsed, err := parseChaosResult(engine.RawResult, engine.ResultName); err != nil {
+		errs = append(errs, fmt.Errorf("parse terminal ChaosResult: %w", err))
+	} else {
+		terminal = parsed
+	}
+	states, lifecycleErr := networkTargetLifecycle(running, terminal, engine.Targets)
+	errs = append(errs, lifecycleErr)
+	recordTargetLifecycle(report, key, states, errors.Join(errs...))
+	lifecycleJSON, err := json.MarshalIndent(states, "", "  ")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(evidenceDir, "lifecycle-"+key+".json"), append(lifecycleJSON, '\n'), 0o644)
+	}
+	if err != nil {
+		report.Add(key+" lifecycle evidence", err, "")
+	}
+}
+
 func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, api *APIClient, playwright *Playwright) {
 	if err := preflight(ctx, kube); err != nil {
 		report.Add("Litmus/operator preflight", err, "CRDs are proven Established by GitOps installation; API discovery and operator readiness are rechecked here")
@@ -195,7 +252,7 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 		report.Add(key+" engine apply", nil, engine.Name)
 
 		runningRaw, runningErr := waitForResult(ctx, kube, engine, false)
-		engine.RunningResult = append([]byte(nil), runningRaw...)
+		cacheInjectionSnapshot(engine, runningRaw)
 		if runningErr != nil {
 			report.Add(key+" injection evidence", runningErr, string(runningRaw))
 			if ui != nil {
@@ -203,8 +260,10 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 				result := ui.Wait()
 				report.Add(key+" Playwright after failed injection", result.Err, result.Output)
 			}
-			_, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
-			report.Add(key+" evidence archive", archiveErr, "running result, helper status, and engine logs")
+			helperEvidence, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+			report.Add(key+" evidence archive", archiveErr, "running/terminal results, helper status, and engine/helper logs")
+			recordHelperCoverage(report, engine, helperEvidence)
+			recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 			break
 		}
 		report.Add(key+" injection evidence", nil, "ChaosResult phase=Running with a nonempty exact target snapshot")
@@ -239,13 +298,16 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 		engine.RawResult = raw
 		helperEvidence, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
 		report.Add(key+" evidence archive", archiveErr, "running/terminal results, helper status, and engine/helper logs")
+		recordHelperCoverage(report, engine, helperEvidence)
 		if terminalErr != nil {
 			report.Add(key+" native ChaosResult", terminalErr, string(raw))
+			recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 			break
 		}
 		result, parseErr := parseChaosResult(raw, engine.ResultName)
 		if parseErr != nil {
 			report.Add(key+" native ChaosResult", parseErr, string(raw))
+			recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 			break
 		}
 		score, scoreErr := result.Score()
@@ -263,31 +325,7 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 		} else {
 			report.Add(key+" native phase/verdict", result.Passed(), fmt.Sprintf("phase=%s verdict=%s probeSuccessPercentage=%s%%", result.Phase(), result.Verdict(), score))
 		}
-
-		if engine.Definition.Fault == "pod-network-latency" || engine.Definition.Fault == "pod-network-loss" {
-			var states []TargetLifecycle
-			var lifecycleErr error
-			if len(engine.RunningResult) == 0 {
-				lifecycleErr = fmt.Errorf("missing running ChaosResult for target lifecycle validation")
-			} else {
-				running, err := parseChaosResult(engine.RunningResult, engine.ResultName)
-				if err != nil {
-					lifecycleErr = fmt.Errorf("parse running ChaosResult: %w", err)
-				} else {
-					states, lifecycleErr = networkTargetLifecycle(running, result, engine.Targets)
-				}
-			}
-			recordTargetLifecycle(report, key, states, lifecycleErr)
-			lifecycleJSON, err := json.MarshalIndent(states, "", "  ")
-			if err == nil {
-				err = os.WriteFile(filepath.Join(cfg.EvidenceDir, "lifecycle-"+key+".json"), append(lifecycleJSON, '\n'), 0o644)
-			}
-			if err != nil {
-				report.Add(key+" lifecycle evidence", err, "")
-			}
-			helperErr := validateHelperCoverage(helperEvidence, engine.Targets)
-			report.Add(key+" helper coverage", helperErr, fmt.Sprintf("mapped %d engine-labelled helper pods to the exact pod/node snapshot", len(helperEvidence)))
-		}
+		recordNetworkLifecycle(report, engine, cfg.EvidenceDir)
 
 		if report.Failed() {
 			break

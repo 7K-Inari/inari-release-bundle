@@ -788,8 +788,15 @@ func waitForResult(ctx context.Context, kube *KubeClient, engine *Engine, termin
 				lastErr = parseErr
 			} else if terminal && result.Terminal() {
 				return raw, nil
-			} else if !terminal && duringReady(result, engine) {
-				return raw, nil
+			} else if !terminal && result.Terminal() {
+				return raw, fmt.Errorf("ChaosResult reached terminal phase=%q verdict=%q before the injection gate was satisfied", result.Phase(), result.Verdict())
+			} else if !terminal && result.Running() {
+				// Retain the latest partial injection snapshot if a later poll
+				// reaches a terminal error before every target is injected.
+				engine.RunningResult = append(engine.RunningResult[:0], raw...)
+				if duringReady(result, engine) {
+					return raw, nil
+				}
 			}
 		} else {
 			lastErr = err

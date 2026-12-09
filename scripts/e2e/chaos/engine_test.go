@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderEveryEngineIsPinnedAndNamespaced(t *testing.T) {
@@ -168,6 +169,104 @@ func TestEmptyTargetsNeverRender(t *testing.T) {
 	}
 	if _, err := renderEngine(cfg, "keycloak-latency", nil); err == nil {
 		t.Fatal("empty target snapshot accepted")
+	}
+}
+
+func TestWaitForInjectionReturnsTerminalEvidence(t *testing.T) {
+	raw := resultJSON("Error", "Error", `"0"`)
+	runner := &fakeRunner{output: string(raw)}
+	kube := &KubeClient{Binary: "kubectl", Namespace: e2eNamespace, Runner: runner}
+	engine := &Engine{
+		Definition: engineDefinition{Fault: "pod-network-loss"},
+		ResultName: "engine-result",
+		TargetPods: []string{"pod-a"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	got, err := waitForResult(ctx, kube, engine, false)
+	if err == nil || !strings.Contains(err.Error(), "before the injection gate") {
+		t.Fatalf("error=%v, want terminal injection failure", err)
+	}
+	if string(got) != string(raw) {
+		t.Fatalf("raw result=%s, want terminal evidence %s", got, raw)
+	}
+}
+
+func TestWaitForInjectionRetainsPartialRunningEvidence(t *testing.T) {
+	running := nativeResult(t, "Running", "Awaited", "Awaited", map[string]string{"pod/pod-a": "targeted"}, nil)
+	raw, err := json.Marshal(running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{output: string(raw)}
+	kube := &KubeClient{Binary: "kubectl", Namespace: e2eNamespace, Runner: runner}
+	engine := &Engine{
+		Definition: engineDefinition{Fault: "pod-network-loss"},
+		ResultName: "engine-result",
+		TargetPods: []string{"pod-a"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := waitForResult(ctx, kube, engine, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error=%v, want polling deadline", err)
+	}
+	if string(engine.RunningResult) != string(raw) {
+		t.Fatalf("cached running result=%s, want %s", engine.RunningResult, raw)
+	}
+}
+
+func TestCacheInjectionSnapshotSeparatesTerminalEvidence(t *testing.T) {
+	runningRaw := []byte(`{"metadata":{"name":"engine-result","namespace":"inari-e2e"},"status":{"experimentStatus":{"phase":"Running"}}}`)
+	terminalRaw := resultJSON("Error", "Error", `"0"`)
+	engine := &Engine{ResultName: "engine-result", RunningResult: runningRaw}
+	cacheInjectionSnapshot(engine, terminalRaw)
+	if string(engine.RunningResult) != string(runningRaw) {
+		t.Fatalf("running evidence was overwritten: %s", engine.RunningResult)
+	}
+	if string(engine.RawResult) != string(terminalRaw) {
+		t.Fatalf("terminal evidence=%s, want %s", engine.RawResult, terminalRaw)
+	}
+}
+
+func TestNetworkLifecycleFailureStillWritesPerTargetEvidence(t *testing.T) {
+	running := nativeResult(t, "Running", "Awaited", "Awaited", map[string]string{
+		"pod/nats-0": "targeted", "pod/nats-1": "injected", "pod/nats-2": "injected",
+	}, nil)
+	terminal := nativeResult(t, "Error", "Error", "0", nil, nativeHistory(map[string]string{
+		"nats-0": "targeted", "nats-1": "reverted", "nats-2": "reverted",
+	}))
+	runningRaw, err := json.Marshal(running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalRaw, err := json.Marshal(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{
+		Definition:    engineDefinition{Key: "nats-outage", Fault: "pod-network-loss"},
+		ResultName:    "engine-result",
+		Targets:       lifecycleTargets(),
+		RunningResult: runningRaw,
+		RawResult:     terminalRaw,
+	}
+	report := &Report{Scenario: "nats-outage"}
+	dir := t.TempDir()
+	recordNetworkLifecycle(report, engine, dir)
+	if !report.Failed() {
+		t.Fatal("terminal injection failure did not produce a failed lifecycle check")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "lifecycle-nats-outage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states []TargetLifecycle
+	if err := json.Unmarshal(raw, &states); err != nil {
+		t.Fatal(err)
+	}
+	byPod := lifecycleByPod(states)
+	if len(states) != 3 || byPod["nats-0"].State != "injection-error" || byPod["nats-1"].State != "complete" || byPod["nats-2"].State != "complete" {
+		t.Fatalf("unexpected failure-path lifecycle evidence: %s", raw)
 	}
 }
 
