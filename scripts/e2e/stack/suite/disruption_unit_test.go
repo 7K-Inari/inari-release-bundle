@@ -5,6 +5,7 @@ package suite
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestLeaseAcquisitionCounts(t *testing.T) {
@@ -39,5 +40,22 @@ func TestReadyLeaseHolderRejectsStaleAndUnreadyPods(t *testing.T) {
 				t.Fatalf("readyLeaseHolder() = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestScaffoldProbeNameIsUniquePerRun(t *testing.T) {
+	now := time.Now()
+	first := scaffoldProbeName("candidate-a", now)
+	second := scaffoldProbeName("candidate-b", now)
+	if first == second {
+		t.Fatalf("different candidates share scaffold idempotency key %q", first)
+	}
+	if first != "ha-probe-candidate-a" {
+		t.Fatalf("unexpected run-scoped name %q", first)
+	}
+	fallbackFirst := scaffoldProbeName("", now)
+	fallbackSecond := scaffoldProbeName("", now.Add(time.Nanosecond))
+	if fallbackFirst == fallbackSecond {
+		t.Fatalf("local runs share scaffold idempotency key %q", fallbackFirst)
 	}
 }
