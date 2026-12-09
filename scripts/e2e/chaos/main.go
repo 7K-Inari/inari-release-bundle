@@ -203,7 +203,8 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 				result := ui.Wait()
 				report.Add(key+" Playwright after failed injection", result.Err, result.Output)
 			}
-			archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+			_, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+			report.Add(key+" evidence archive", archiveErr, "running result, helper status, and engine logs")
 			break
 		}
 		report.Add(key+" injection evidence", nil, "ChaosResult phase=Running with a nonempty exact target snapshot")
@@ -236,7 +237,8 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 
 		raw, terminalErr := waitForResult(ctx, kube, engine, true)
 		engine.RawResult = raw
-		archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+		helperEvidence, archiveErr := archiveEngine(ctx, kube, engine, cfg.EvidenceDir)
+		report.Add(key+" evidence archive", archiveErr, "running/terminal results, helper status, and engine/helper logs")
 		if terminalErr != nil {
 			report.Add(key+" native ChaosResult", terminalErr, string(raw))
 			break
@@ -283,6 +285,8 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 			if err != nil {
 				report.Add(key+" lifecycle evidence", err, "")
 			}
+			helperErr := validateHelperCoverage(helperEvidence, engine.Targets)
+			report.Add(key+" helper coverage", helperErr, fmt.Sprintf("mapped %d engine-labelled helper pods to the exact pod/node snapshot", len(helperEvidence)))
 		}
 
 		if report.Failed() {
@@ -339,20 +343,51 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 	}
 }
 
-func archiveEngine(ctx context.Context, kube *KubeClient, engine *Engine, evidenceDir string) {
-	for _, dir := range []string{"results", "logs", "engines-live"} {
+func archiveEngine(ctx context.Context, kube *KubeClient, engine *Engine, evidenceDir string) ([]HelperPodEvidence, error) {
+	var errs []error
+	for _, dir := range []string{"results", "logs", "engines-live", "helpers"} {
 		if err := os.MkdirAll(filepath.Join(evidenceDir, dir), 0o755); err != nil {
-			continue
+			errs = append(errs, fmt.Errorf("create evidence directory %s: %w", dir, err))
 		}
 	}
-	if len(engine.RawResult) > 0 {
-		_ = os.WriteFile(filepath.Join(evidenceDir, "results", engine.Definition.Key+".json"), engine.RawResult, 0o644)
+	write := func(relative string, raw []byte) {
+		if err := os.WriteFile(filepath.Join(evidenceDir, relative), raw, 0o644); err != nil {
+			errs = append(errs, fmt.Errorf("write evidence %s: %w", relative, err))
+		}
 	}
-	if raw, err := kube.GetJSON(ctx, "chaosengine", engine.Name); err == nil {
-		_ = os.WriteFile(filepath.Join(evidenceDir, "engines-live", engine.Definition.Key+".json"), raw, 0o644)
+	if len(engine.RunningResult) > 0 {
+		write(filepath.Join("results", engine.Definition.Key+"-running.json"), engine.RunningResult)
+	}
+	if len(engine.RawResult) > 0 {
+		write(filepath.Join("results", engine.Definition.Key+".json"), engine.RawResult)
+	}
+	if raw, err := kube.GetJSON(ctx, "chaosengine", engine.Name); err != nil {
+		errs = append(errs, fmt.Errorf("read live ChaosEngine: %w", err))
+	} else {
+		write(filepath.Join("engines-live", engine.Definition.Key+".json"), raw)
+	}
+	var helpers []HelperPodEvidence
+	rawPods, err := kube.Output(ctx, nil, "get", "pods", "-l", "chaosEngineName="+engine.Name, "-o", "json")
+	if err != nil {
+		errs = append(errs, fmt.Errorf("read helper pods: %w", err))
+	} else {
+		helpers, err = collectHelperEvidence([]byte(rawPods))
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			raw, marshalErr := json.MarshalIndent(helpers, "", "  ")
+			if marshalErr != nil {
+				errs = append(errs, fmt.Errorf("encode helper evidence: %w", marshalErr))
+			} else {
+				write(filepath.Join("helpers", engine.Definition.Key+".json"), append(raw, '\n'))
+			}
+		}
 	}
 	logs, err := kube.Output(ctx, nil, "logs", "-l", "chaosEngineName="+engine.Name, "--all-containers=true", "--prefix=true", "--tail=-1")
-	if err == nil {
-		_ = os.WriteFile(filepath.Join(evidenceDir, "logs", engine.Definition.Key+".log"), []byte(logs), 0o644)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("read engine/helper logs: %w", err))
+	} else {
+		write(filepath.Join("logs", engine.Definition.Key+".log"), []byte(logs))
 	}
+	return helpers, errors.Join(errs...)
 }

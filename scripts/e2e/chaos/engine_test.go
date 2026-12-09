@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -110,13 +114,21 @@ type recordedCommand struct {
 }
 
 type fakeRunner struct {
-	commands []recordedCommand
-	output   string
+	commands  []recordedCommand
+	output    string
+	responses map[string]string
+	err       error
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, _ []byte, name string, args ...string) (string, error) {
 	f.commands = append(f.commands, recordedCommand{name: name, args: append([]string(nil), args...)})
-	return f.output, nil
+	joined := strings.Join(args, " ")
+	for match, output := range f.responses {
+		if strings.Contains(joined, match) {
+			return output, f.err
+		}
+	}
+	return f.output, f.err
 }
 
 func TestCleanupUsesExactNamesOnly(t *testing.T) {
@@ -238,5 +250,179 @@ func TestNetworkTargetCoverage(t *testing.T) {
 	}
 	if err := validateTargetCoverage("keycloak-latency", valid[:2]); err != nil {
 		t.Fatalf("non-NATS scenario unexpectedly requires three workers: %v", err)
+	}
+}
+
+const helperPodsJSON = `{
+  "items": [
+    {
+      "metadata": {"name": "helper-0", "uid": "helper-uid-0", "labels": {"app": "loss-helper-a"}},
+      "spec": {
+        "nodeName": "k8s-worker-1",
+        "volumes": [{"name": "cri-socket", "hostPath": {"path": "/run/k3s/containerd/containerd.sock"}}],
+        "containers": [{
+          "name": "loss", "image": "go-runner:3.31.0",
+          "env": [
+            {"name": "TARGETS", "value": "nats-0:inari-e2e:nats:false"},
+            {"name": "CONTAINER_RUNTIME", "value": "containerd"},
+            {"name": "SOCKET_PATH", "value": "/run/k3s/containerd/containerd.sock"},
+            {"name": "PASSWORD", "value": "do-not-archive"}
+          ],
+          "volumeMounts": [{"name": "cri-socket", "mountPath": "/run/k3s/containerd/containerd.sock"}]
+        }]
+      },
+      "status": {
+        "phase": "Running",
+        "conditions": [{"type": "Ready", "status": "True"}],
+        "containerStatuses": [{"name": "loss", "image": "go-runner:3.31.0", "imageID": "sha256:helper-0", "state": {"running": {"startedAt": "2026-11-13T14:00:00Z"}}}]
+      }
+    },
+    {
+      "metadata": {"name": "helper-1", "uid": "helper-uid-1", "labels": {"app": "loss-helper-a"}},
+      "spec": {
+        "nodeName": "k8s-worker-2",
+        "volumes": [{"name": "cri-socket", "hostPath": {"path": "/run/k3s/containerd/containerd.sock"}}],
+        "containers": [{
+          "name": "loss", "image": "go-runner:3.31.0",
+          "env": [
+            {"name": "TARGETS", "value": "nats-1:inari-e2e:nats:false"},
+            {"name": "CONTAINER_RUNTIME", "value": "containerd"},
+            {"name": "SOCKET_PATH", "value": "/run/k3s/containerd/containerd.sock"}
+          ],
+          "volumeMounts": [{"name": "cri-socket", "mountPath": "/run/k3s/containerd/containerd.sock"}]
+        }]
+      },
+      "status": {
+        "phase": "Pending", "reason": "ImagePullBackOff", "message": "pull failed",
+        "conditions": [{"type": "PodScheduled", "status": "True", "reason": "Scheduled"}],
+        "containerStatuses": [{"name": "loss", "image": "go-runner:3.31.0", "state": {"waiting": {"reason": "ImagePullBackOff", "message": "pull failed"}}}]
+      }
+    },
+    {
+      "metadata": {"name": "helper-2", "uid": "helper-uid-2", "labels": {"app": "loss-helper-a"}},
+      "spec": {
+        "nodeName": "k8s-worker-3",
+        "volumes": [{"name": "cri-socket", "hostPath": {"path": "/run/k3s/containerd/containerd.sock"}}],
+        "containers": [{
+          "name": "loss", "image": "go-runner:3.31.0",
+          "env": [
+            {"name": "TARGETS", "value": "nats-2:inari-e2e:nats:false"},
+            {"name": "CONTAINER_RUNTIME", "value": "containerd"},
+            {"name": "SOCKET_PATH", "value": "/run/k3s/containerd/containerd.sock"}
+          ],
+          "volumeMounts": [{"name": "cri-socket", "mountPath": "/run/k3s/containerd/containerd.sock"}]
+        }]
+      },
+      "status": {
+        "phase": "Succeeded",
+        "containerStatuses": [{"name": "loss", "image": "go-runner:3.31.0", "imageID": "sha256:helper-2", "state": {"terminated": {"reason": "Completed", "exitCode": 0, "finishedAt": "2026-11-13T14:02:00Z"}}}]
+      }
+    },
+    {"metadata": {"name": "runner", "uid": "runner-uid", "labels": {"app": "loss-runner"}}, "spec": {"containers": [{"name": "runner"}]}, "status": {}}
+  ]
+}`
+
+func TestHelperEvidence(t *testing.T) {
+	helpers, err := collectHelperEvidence([]byte(helperPodsJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(helpers) != 3 {
+		t.Fatalf("helper count=%d, want 3", len(helpers))
+	}
+	byNode := make(map[string]HelperPodEvidence, len(helpers))
+	for _, helper := range helpers {
+		byNode[helper.Node] = helper
+	}
+	worker1 := byNode["k8s-worker-1"]
+	if worker1.Pod != "helper-0" || worker1.UID != "helper-uid-0" || worker1.Targets != "nats-0:inari-e2e:nats:false" || worker1.ContainerRuntime != "containerd" || worker1.SocketPath != "/run/k3s/containerd/containerd.sock" || worker1.SocketHostPath != worker1.SocketPath {
+		t.Fatalf("incomplete worker-1 helper evidence: %+v", worker1)
+	}
+	if len(worker1.Containers) != 1 || worker1.Containers[0].ImageID != "sha256:helper-0" || worker1.Containers[0].State != "running" {
+		t.Fatalf("worker-1 container evidence: %+v", worker1.Containers)
+	}
+	worker2 := byNode["k8s-worker-2"]
+	if worker2.Phase != "Pending" || worker2.Containers[0].State != "waiting" || worker2.Containers[0].Reason != "ImagePullBackOff" || worker2.Containers[0].Message != "pull failed" {
+		t.Fatalf("worker-2 pull evidence: %+v", worker2)
+	}
+	worker3 := byNode["k8s-worker-3"]
+	if worker3.Containers[0].State != "terminated" || worker3.Containers[0].ExitCode == nil || *worker3.Containers[0].ExitCode != 0 || worker3.Containers[0].FinishedAt == "" {
+		t.Fatalf("worker-3 termination evidence: %+v", worker3)
+	}
+	encoded, err := json.Marshal(helpers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "do-not-archive") || strings.Contains(string(encoded), "PASSWORD") {
+		t.Fatalf("helper evidence leaked an unapproved env value: %s", encoded)
+	}
+	if err := validateHelperCoverage(helpers, lifecycleTargets()); err != nil {
+		t.Fatalf("valid target/helper mapping rejected: %v", err)
+	}
+}
+
+func TestHelperCoverageRequiresEveryWorkerTarget(t *testing.T) {
+	helpers, err := collectHelperEvidence([]byte(helperPodsJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(helpers) != 3 {
+		t.Fatalf("helper count=%d, want 3", len(helpers))
+	}
+	missing := helpers[1:]
+	if err := validateHelperCoverage(missing, lifecycleTargets()); err == nil || !strings.Contains(err.Error(), "nats-0") || !strings.Contains(err.Error(), "k8s-worker-1") {
+		t.Fatalf("missing helper error=%v, want target and worker", err)
+	}
+	wrongSocket := append([]HelperPodEvidence(nil), helpers...)
+	wrongSocket[0].SocketHostPath = "/run/containerd/containerd.sock"
+	if err := validateHelperCoverage(wrongSocket, lifecycleTargets()); err == nil || !strings.Contains(err.Error(), "socket") {
+		t.Fatalf("socket mismatch error=%v", err)
+	}
+}
+
+func TestArchiveEngineEvidence(t *testing.T) {
+	dir := t.TempDir()
+	runner := &fakeRunner{responses: map[string]string{
+		"get chaosengine": `{"status":{}}`,
+		"get pods":        helperPodsJSON,
+		"logs":            "runner/helper logs",
+	}}
+	kube := &KubeClient{Binary: "kubectl", Namespace: e2eNamespace, Runner: runner}
+	engine := &Engine{
+		Definition:    engineDefinition{Key: "nats-outage"},
+		Name:          "engine-1",
+		RunningResult: []byte(`{"phase":"Running"}`),
+		RawResult:     []byte(`{"phase":"Completed"}`),
+	}
+	helpers, err := archiveEngine(context.Background(), kube, engine, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(helpers) != 3 {
+		t.Fatalf("archived helper count=%d, want 3", len(helpers))
+	}
+	for _, name := range []string{
+		filepath.Join("results", "nats-outage-running.json"),
+		filepath.Join("results", "nats-outage.json"),
+		filepath.Join("engines-live", "nats-outage.json"),
+		filepath.Join("helpers", "nats-outage.json"),
+		filepath.Join("logs", "nats-outage.log"),
+	} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read evidence %s: %v", name, err)
+		}
+		if len(raw) == 0 {
+			t.Fatalf("evidence %s is empty", name)
+		}
+	}
+}
+
+func TestArchiveEngineReportsEvidenceErrors(t *testing.T) {
+	runner := &fakeRunner{err: errors.New("kubectl evidence read failed")}
+	kube := &KubeClient{Binary: "kubectl", Namespace: e2eNamespace, Runner: runner}
+	engine := &Engine{Definition: engineDefinition{Key: "nats-outage"}, Name: "engine-1", RawResult: []byte(`{}`)}
+	if _, err := archiveEngine(context.Background(), kube, engine, t.TempDir()); err == nil || !strings.Contains(err.Error(), "kubectl evidence read failed") {
+		t.Fatalf("archive error=%v, want evidence read failure", err)
 	}
 }

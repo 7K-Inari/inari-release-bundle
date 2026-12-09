@@ -5,6 +5,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -260,13 +261,59 @@ func (e *Engine) WriteManifests(evidenceDir string) error {
 	return nil
 }
 
+type EnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type VolumeMount struct {
+	Name      string `json:"name"`
+	MountPath string `json:"mountPath"`
+}
+
+type Volume struct {
+	Name     string `json:"name"`
+	HostPath *struct {
+		Path string `json:"path"`
+	} `json:"hostPath"`
+}
+
 type Container struct {
-	Name string `json:"name"`
+	Name         string        `json:"name"`
+	Image        string        `json:"image"`
+	Env          []EnvVar      `json:"env"`
+	VolumeMounts []VolumeMount `json:"volumeMounts"`
+}
+
+type ContainerState struct {
+	Running *struct {
+		StartedAt string `json:"startedAt"`
+	} `json:"running"`
+	Waiting *struct {
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	} `json:"waiting"`
+	Terminated *struct {
+		Reason     string `json:"reason"`
+		Message    string `json:"message"`
+		ExitCode   int    `json:"exitCode"`
+		StartedAt  string `json:"startedAt"`
+		FinishedAt string `json:"finishedAt"`
+	} `json:"terminated"`
+}
+
+type ContainerStatus struct {
+	Name    string         `json:"name"`
+	Image   string         `json:"image"`
+	ImageID string         `json:"imageID"`
+	State   ContainerState `json:"state"`
 }
 
 type Condition struct {
-	Type   string `json:"type"`
-	Status string `json:"status"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 type Pod struct {
@@ -279,11 +326,42 @@ type Pod struct {
 	Spec struct {
 		NodeName   string      `json:"nodeName"`
 		Containers []Container `json:"containers"`
+		Volumes    []Volume    `json:"volumes"`
 	} `json:"spec"`
 	Status struct {
-		Phase      string      `json:"phase"`
-		Conditions []Condition `json:"conditions"`
+		Phase             string            `json:"phase"`
+		Reason            string            `json:"reason"`
+		Message           string            `json:"message"`
+		Conditions        []Condition       `json:"conditions"`
+		ContainerStatuses []ContainerStatus `json:"containerStatuses"`
 	} `json:"status"`
+}
+
+type ContainerEvidence struct {
+	Name       string `json:"name"`
+	Image      string `json:"image"`
+	ImageID    string `json:"imageID,omitempty"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
+	Message    string `json:"message,omitempty"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+}
+
+type HelperPodEvidence struct {
+	Pod              string              `json:"pod"`
+	UID              string              `json:"uid"`
+	Node             string              `json:"node"`
+	Phase            string              `json:"phase"`
+	Reason           string              `json:"reason,omitempty"`
+	Message          string              `json:"message,omitempty"`
+	Conditions       []Condition         `json:"conditions,omitempty"`
+	Targets          string              `json:"targets"`
+	ContainerRuntime string              `json:"containerRuntime"`
+	SocketPath       string              `json:"socketPath"`
+	SocketHostPath   string              `json:"socketHostPath"`
+	Containers       []ContainerEvidence `json:"containers"`
 }
 
 func (p Pod) Ready() bool {
@@ -324,6 +402,134 @@ func listPods(ctx context.Context, kube *KubeClient, selector string) ([]Pod, er
 		}
 	}
 	return list.Items, nil
+}
+
+func collectHelperEvidence(raw []byte) ([]HelperPodEvidence, error) {
+	var list struct {
+		Items []Pod `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("decode helper pod list: %w", err)
+	}
+	var helpers []HelperPodEvidence
+	for _, pod := range list.Items {
+		env := map[string]string{}
+		for _, container := range pod.Spec.Containers {
+			for _, variable := range container.Env {
+				switch variable.Name {
+				case "TARGETS", "CONTAINER_RUNTIME", "SOCKET_PATH":
+					env[variable.Name] = variable.Value
+				}
+			}
+		}
+		if !strings.Contains(pod.Metadata.Labels["app"], "-helper-") && env["TARGETS"] == "" {
+			continue
+		}
+		helper := HelperPodEvidence{
+			Pod:              pod.Metadata.Name,
+			UID:              pod.Metadata.UID,
+			Node:             pod.Spec.NodeName,
+			Phase:            pod.Status.Phase,
+			Reason:           pod.Status.Reason,
+			Message:          pod.Status.Message,
+			Conditions:       append([]Condition(nil), pod.Status.Conditions...),
+			Targets:          env["TARGETS"],
+			ContainerRuntime: env["CONTAINER_RUNTIME"],
+			SocketPath:       env["SOCKET_PATH"],
+		}
+		volumeNames := map[string]bool{}
+		for _, container := range pod.Spec.Containers {
+			for _, mount := range container.VolumeMounts {
+				if mount.MountPath == helper.SocketPath {
+					volumeNames[mount.Name] = true
+				}
+			}
+		}
+		for _, volume := range pod.Spec.Volumes {
+			if (volumeNames[volume.Name] || volume.Name == "cri-socket") && volume.HostPath != nil {
+				helper.SocketHostPath = volume.HostPath.Path
+				break
+			}
+		}
+		for _, container := range pod.Spec.Containers {
+			evidence := ContainerEvidence{Name: container.Name, Image: container.Image, State: "unknown"}
+			for _, status := range pod.Status.ContainerStatuses {
+				if status.Name != container.Name {
+					continue
+				}
+				evidence.ImageID = status.ImageID
+				switch {
+				case status.State.Running != nil:
+					evidence.State = "running"
+					evidence.StartedAt = status.State.Running.StartedAt
+				case status.State.Waiting != nil:
+					evidence.State = "waiting"
+					evidence.Reason = status.State.Waiting.Reason
+					evidence.Message = status.State.Waiting.Message
+				case status.State.Terminated != nil:
+					evidence.State = "terminated"
+					evidence.Reason = status.State.Terminated.Reason
+					evidence.Message = status.State.Terminated.Message
+					evidence.StartedAt = status.State.Terminated.StartedAt
+					evidence.FinishedAt = status.State.Terminated.FinishedAt
+					exitCode := status.State.Terminated.ExitCode
+					evidence.ExitCode = &exitCode
+				}
+				break
+			}
+			helper.Containers = append(helper.Containers, evidence)
+		}
+		helpers = append(helpers, helper)
+	}
+	sort.Slice(helpers, func(i, j int) bool { return helpers[i].Pod < helpers[j].Pod })
+	return helpers, nil
+}
+
+func helperHasTarget(helper HelperPodEvidence, target TargetEvidence) bool {
+	want := target.Pod + ":" + e2eNamespace + ":" + target.Container
+	for _, raw := range strings.Split(helper.Targets, ";") {
+		targetSpec := strings.TrimSpace(raw)
+		if targetSpec == want || strings.HasPrefix(targetSpec, want+":") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateHelperCoverage(helpers []HelperPodEvidence, targets []TargetEvidence) error {
+	var errs []error
+	for _, target := range targets {
+		matched := false
+		for _, helper := range helpers {
+			if helper.Node != target.Node || !helperHasTarget(helper, target) {
+				continue
+			}
+			matched = true
+			if helper.Pod == "" || helper.UID == "" {
+				errs = append(errs, fmt.Errorf("helper for target %s@%s lacks pod name or UID", target.Pod, target.Node))
+			}
+			if helper.ContainerRuntime == "" {
+				errs = append(errs, fmt.Errorf("helper %s for target %s lacks container runtime", helper.Pod, target.Pod))
+			}
+			if helper.SocketPath == "" || helper.SocketHostPath == "" {
+				errs = append(errs, fmt.Errorf("helper %s for target %s lacks socket evidence", helper.Pod, target.Pod))
+			} else if helper.SocketPath != helper.SocketHostPath {
+				errs = append(errs, fmt.Errorf("helper %s socket mount %q does not match selected socket %q", helper.Pod, helper.SocketHostPath, helper.SocketPath))
+			}
+			if len(helper.Containers) == 0 {
+				errs = append(errs, fmt.Errorf("helper %s for target %s has no container evidence", helper.Pod, target.Pod))
+			}
+			for _, container := range helper.Containers {
+				if container.Image == "" {
+					errs = append(errs, fmt.Errorf("helper %s container %s lacks image evidence", helper.Pod, container.Name))
+				}
+			}
+		}
+		if !matched {
+			errs = append(errs, fmt.Errorf("target %s@%s has no mapped helper", target.Pod, target.Node))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func newTargetEvidence(pod Pod, container string) (TargetEvidence, error) {
