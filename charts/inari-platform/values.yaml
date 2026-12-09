@@ -34,6 +34,20 @@ postgresql:
   instances: 1
   storageSize: 10Gi
   storageClass: ""
+  # Optional Barman Cloud plugin archiving. Disabled by default so a fresh
+  # Cluster never writes into a non-empty WAL archive during recovery.
+  backup:
+    enabled: false
+    objectStoreName: ""
+    # Empty uses clusterName. The reset assigns a new serverName only after
+    # restored-content proof, never during recovery.
+    serverName: ""
+    target: prefer-standby
+  # Optional supported CNPG recovery from one named Backup. The e2e overlay
+  # pins e2e-nightly-reset-current; ordinary installs retain initdb defaults.
+  recovery:
+    enabled: false
+    backupName: ""
   # superuser bootstrap secret created by templates/postgres/secrets.yaml
   auth:
     # When set, the chart does not create the inari-db secret; the named
@@ -255,6 +269,8 @@ dataProtection:
   # helm.sh/resource-policy=keep) to the CNPG Cluster: an ArgoCD prune or
   # helm uninstall then leaves the database (and its PVCs) in place.
   keepOnUninstall: false
+  # Explicit destructive-reset consent. Cannot be combined with keep protection.
+  allowNightlyReset: false
 
 # ---------------------------------------------------------------------------
 # inari-agent compatibility — the platform's declared support window for

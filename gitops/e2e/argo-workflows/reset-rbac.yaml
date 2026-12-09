@@ -1,0 +1,118 @@
+# Namespaced identity for the destructive reset driver only. Seed and API/UI
+# smoke use their existing separate identities. No Secret or cluster-wide
+# permissions, and no Application mutation of any kind.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: e2e-nightly-reset
+  namespace: inari-e2e
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-workflows
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: e2e-nightly-reset
+  namespace: inari-e2e
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-workflows
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    resourceNames: ["postgresql"]
+    verbs: ["patch", "delete"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["create", "get", "list", "watch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    resourceNames: ["e2e-nightly-reset-current"]
+    verbs: ["delete"]
+  - apiGroups: ["barmancloud.cnpg.io"]
+    resources: ["objectstores"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["scheduledbackups"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    resourceNames: ["cnpg-backup-garage"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    resourceNames: ["postgresql-1", "postgresql-2", "postgresql-3"]
+    verbs: ["get", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "endpoints", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: e2e-nightly-reset
+  namespace: inari-e2e
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-workflows
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: e2e-nightly-reset
+subjects:
+  - kind: ServiceAccount
+    name: e2e-nightly-reset
+    namespace: inari-e2e
+---
+# Read-only proof that the platform's live reconciliation policy is selfHeal:
+# true. There is intentionally no patch/update/create/delete permission here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: e2e-nightly-reset-platform-read
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-workflows
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    resourceNames: ["inari-e2e-platform-config"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: e2e-nightly-reset-platform-read
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-workflows
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: e2e-nightly-reset-platform-read
+subjects:
+  - kind: ServiceAccount
+    name: e2e-nightly-reset
+    namespace: inari-e2e

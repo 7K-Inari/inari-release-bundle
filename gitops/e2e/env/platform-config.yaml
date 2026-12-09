@@ -29,6 +29,20 @@ spec:
           sectionName: https-7kgroup
         postgresql:
           enabled: true
+          # Existing-source-only overlay: ArgoCD can recreate ONLY from this
+          # fixed current Backup. An empty namespace needs a separate reviewed
+          # day-0 initdb+initial-backup revision before adopting this policy.
+          recovery:
+            enabled: true
+            backupName: e2e-nightly-reset-current
+          backup:
+            # Plugin-free creation is mandatory. The reset enables source
+            # archiving, disables it before deletion, and re-enables it only
+            # after restored-content proof with a new serverName.
+            enabled: false
+            objectStoreName: garage-e2e-cnpg
+            serverName: ""
+            target: primary
           # M1W9 failover prerequisite: three healthy instances are required
           # before cnpg-primary-delete may run. Wait for replica backfill and
           # Ready=3 after this GitOps topology change; never test on one node.
@@ -69,8 +83,19 @@ spec:
             # committed random value, documented in gitops/e2e/README.md.
             secret: "218f46d917efb9c3fa6afb36dd0c2b2dafa1154e07bdcffc"
         # Disposable environment: prune/uninstall may destroy the database.
+        # Reset consent is explicit and cannot be combined with keep protection.
         dataProtection:
           keepOnUninstall: false
+          allowNightlyReset: true
+  # Only fields applied by the reset's field manager are ignored. The driver
+  # writes only /spec/plugins; bootstrap and every ordinary Cluster field stay
+  # continuously ArgoCD-owned. selfHeal remains true in every lifecycle state.
+  ignoreDifferences:
+    - group: postgresql.cnpg.io
+      kind: Cluster
+      name: postgresql
+      managedFieldsManagers:
+        - e2e-nightly-reset
   destination:
     server: https://kubernetes.default.svc
     namespace: inari-e2e
