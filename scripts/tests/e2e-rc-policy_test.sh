@@ -71,7 +71,7 @@ check "runner can scale agent deployment" runner_agent_rbac 'resources: ["deploy
 check "runner can read agent leases" runner_agent_rbac 'resources: ["leases"]'
 check "HA resets agent arguments declaratively" agent_args_reset scripts/e2e/stack/suite/disruption.go
 check "agent ensure resets leader arguments before Helm" agent_args_reset gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
-check "agent ensure restores replicas after interrupted HA" grep -Fq 'kubectl -n inari-e2e-agent scale deployment/inari-agent --replicas=1' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "agent ensure restores replicas after interrupted HA" grep -Fq '{"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","args":' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "HA traffic sampler wait covers HTTP latency" grep -Fq '10*time.Minute, 3*time.Second' scripts/e2e/stack/suite/disruption.go
 check "Harbor scan budget covers cold Trivy scans" grep -Fq 'ScanTimeout: 30 * time.Minute' scripts/e2e/scan/main.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
