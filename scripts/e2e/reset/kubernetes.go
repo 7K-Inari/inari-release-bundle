@@ -575,6 +575,13 @@ func isNotFoundError(err error) bool {
 }
 
 func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, error) {
+	application, err := k.get(ctx, "argocd", "application", "inari-e2e-platform-config")
+	if err != nil {
+		return false, err
+	}
+	if !boolAt(application, "spec", "syncPolicy", "automated", "selfHeal") {
+		return false, fmt.Errorf("platform Application automated.selfHeal changed before deletion")
+	}
 	if err := k.validateCurrentBackup(ctx, k.currentBackup); err != nil {
 		return false, err
 	}
@@ -584,6 +591,10 @@ func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, e
 	}
 	if stringAt(cluster, "metadata", "uid") != source.ClusterUID {
 		return false, fmt.Errorf("source Cluster UID changed before deletion")
+	}
+	annotations, _ := nested(cluster, "metadata", "annotations").(map[string]any)
+	if annotations["e2e.inari.io/allow-nightly-reset"] != "true" || annotations["helm.sh/resource-policy"] != nil || annotations["argocd.argoproj.io/sync-options"] != nil || annotations["cnpg.io/skipEmptyWalArchiveCheck"] != nil {
+		return false, fmt.Errorf("source reset consent or data protection changed before deletion")
 	}
 	if hasAt(cluster, "spec", "bootstrap", "initdb") || stringAt(cluster, "spec", "bootstrap", "recovery", "backup", "name") != resetBackupName {
 		return false, fmt.Errorf("source bootstrap changed before deletion")

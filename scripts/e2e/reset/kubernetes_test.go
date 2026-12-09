@@ -101,6 +101,21 @@ func TestValidateRecoveryCreationRejectsUnsafeRender(t *testing.T) {
 	}
 }
 
+func TestDeleteSourceRechecksSelfHealBeforeAnyDelete(t *testing.T) {
+	cfg := testConfig(t)
+	runner := &stubRunner{responses: map[string]string{
+		"get application inari-e2e-platform-config": `{"spec":{"syncPolicy":{"automated":{"selfHeal":false}}}}`,
+	}}
+	ops := NewKubeOps(cfg, runner)
+	deleted, err := ops.DeleteSource(context.Background(), SourceState{ClusterUID: "source"})
+	if err == nil || deleted {
+		t.Fatalf("selfHeal drift was not rejected fail-closed: deleted=%t err=%v", deleted, err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("unexpected operations after selfHeal drift: %+v", runner.calls)
+	}
+}
+
 func TestDeletePreflightRechecksBackupIdentity(t *testing.T) {
 	cfg := testConfig(t)
 	backup, _, _ := validBackupFixture()
