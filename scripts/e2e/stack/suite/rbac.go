@@ -3,6 +3,7 @@
 package suite
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,6 +161,26 @@ func AssertBaselineRBACEffective(t TB, e *Env) {
 
 func viewerGroup(e *Env) []string {
 	return []string{"/tenant-" + e.Tenant + "/viewers"}
+}
+
+// rbacRoleForTeam returns the single role-qualified binding currently
+// materialized for a team. Callers restoring state must use the actual role,
+// not an assumed Ginkgo container order; custom role IDs are preserved too.
+func rbacRoleForTeam(bindings, tenant, team string) (string, error) {
+	prefix := "  name: tenant-" + tenant + "-" + team + "-"
+	var roles []string
+	for _, line := range strings.Split(bindings, "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		if role := strings.TrimSpace(strings.TrimPrefix(line, prefix)); role != "" {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) != 1 {
+		return "", fmt.Errorf("tenant-%s-%s has %d materialized role bindings (%v), want exactly one", tenant, team, len(roles), roles)
+	}
+	return roles[0], nil
 }
 
 // FlipRBACMapping PUTs a team→role mapping and polls until the outbox →

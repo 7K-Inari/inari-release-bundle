@@ -339,14 +339,18 @@ func HAPodKill(t TB, e *Env) {
 		"HA(a): %d failed requests while a pod was being replaced", fails)
 
 	// The claim-based outbox relay must still materialize an RBAC mapping
-	// flip into the tenant state repo after the pod loss.
+	// flip into the tenant state repo after the pod loss. Top-level Ginkgo
+	// containers may run in either order, so capture the actual pre-HA mapping
+	// instead of assuming the RBAC container already left viewers→editor.
+	bindings, err := e.showStateFile("baseline/rbac/clusterrolebindings.yaml")
+	require.NoError(t, err, "HA(a): reading pre-disruption RBAC mapping")
+	previousRole, err := rbacRoleForTeam(bindings, e.Tenant, "viewers")
+	require.NoError(t, err, "HA(a): resolving pre-disruption RBAC mapping")
 	FlipRBACMapping(t, e, "viewers", "admin")
 
-	// Restore the pre-disruption mapping (viewers→editor, set in the RBAC
-	// phase): the console UI suite runs after this phase and its
-	// built-in-protection spec requires exactly one admin-bearing team in
-	// the org.
-	FlipRBACMapping(t, e, "viewers", "editor")
+	// Restore exactly the mapping present before this spec, including a custom
+	// role. This keeps both HA→RBAC and RBAC→HA orderings self-contained.
+	FlipRBACMapping(t, e, "viewers", previousRole)
 
 	// Durable-consumer failover evidence: the shared outbox-rbac-materialize
 	// group kept acking after the pod loss (ack floor advanced past the
