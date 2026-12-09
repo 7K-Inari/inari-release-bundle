@@ -508,12 +508,55 @@ func parseBackupObject(object map[string]any) BackupInfo {
 	}
 }
 
+func (k *KubeOps) deleteWithUID(ctx context.Context, apiPath, uid string) error {
+	if uid == "" {
+		return fmt.Errorf("refusing to delete %s without a UID precondition", apiPath)
+	}
+	options := map[string]any{
+		"apiVersion":        "v1",
+		"kind":              "DeleteOptions",
+		"preconditions":     map[string]string{"uid": uid},
+		"propagationPolicy": "Background",
+	}
+	raw, err := json.Marshal(options)
+	if err != nil {
+		return fmt.Errorf("encode delete preconditions for %s: %w", apiPath, err)
+	}
+	_, err = k.kubectl(ctx, k.cfg.Namespace, string(raw), "delete", "--raw", apiPath, "-f", "-")
+	return err
+}
+
 func (k *KubeOps) ReplaceBackup(ctx context.Context, marker Marker, source SourceState) (BackupInfo, string, error) {
 	var previousUID string
-	if existing, err := k.get(ctx, k.cfg.Namespace, "backup", resetBackupName); err == nil {
+	existing, err := k.get(ctx, k.cfg.Namespace, "backup", resetBackupName)
+	if err != nil && !isNotFoundError(err) {
+		return BackupInfo{}, "", fmt.Errorf("read previous current Backup: %w", err)
+	}
+	if err == nil {
 		previousUID = stringAt(existing, "metadata", "uid")
-		if _, err := k.kubectl(ctx, k.cfg.Namespace, "", "delete", "backup", resetBackupName, "--wait=true"); err != nil {
+		if err := k.deleteWithUID(ctx, "/apis/postgresql.cnpg.io/v1/namespaces/"+k.cfg.Namespace+"/backups/"+resetBackupName, previousUID); err != nil {
 			return BackupInfo{}, previousUID, err
+		}
+		deleteDeadline := time.Now().Add(10 * time.Minute)
+		for {
+			current, getErr := k.get(ctx, k.cfg.Namespace, "backup", resetBackupName)
+			if isNotFoundError(getErr) {
+				break
+			}
+			if getErr != nil {
+				return BackupInfo{}, previousUID, getErr
+			}
+			if stringAt(current, "metadata", "uid") != previousUID {
+				return BackupInfo{}, previousUID, fmt.Errorf("previous Backup was replaced concurrently during deletion")
+			}
+			if time.Now().After(deleteDeadline) {
+				return BackupInfo{}, previousUID, fmt.Errorf("timed out waiting for previous Backup deletion")
+			}
+			select {
+			case <-ctx.Done():
+				return BackupInfo{}, previousUID, ctx.Err()
+			case <-time.After(k.pollInterval):
+			}
 		}
 	}
 	manifest := "apiVersion: postgresql.cnpg.io/v1\nkind: Backup\nmetadata:\n  name: " + resetBackupName + "\n  namespace: " + k.cfg.Namespace + "\n  labels:\n    e2e.inari.io/reset-run: " + strconv.Quote(marker.RunID) + "\nspec:\n  method: plugin\n  target: primary\n  cluster:\n    name: postgresql\n"
@@ -605,7 +648,7 @@ func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, e
 	if hasAt(cluster, "spec", "bootstrap", "initdb") || stringAt(cluster, "spec", "bootstrap", "recovery", "backup", "name") != resetBackupName {
 		return false, fmt.Errorf("source bootstrap changed before deletion")
 	}
-	if _, err := k.kubectl(ctx, k.cfg.Namespace, "", "delete", "cluster", resetClusterName, "--wait=false"); err != nil {
+	if err := k.deleteWithUID(ctx, "/apis/postgresql.cnpg.io/v1/namespaces/"+k.cfg.Namespace+"/clusters/"+resetClusterName, source.ClusterUID); err != nil {
 		return true, fmt.Errorf("delete may have been accepted; entering quarantine: %w", err)
 	}
 	deadline := time.Now().Add(10 * time.Minute)
@@ -633,12 +676,21 @@ func (k *KubeOps) DeleteSource(ctx context.Context, source SourceState) (bool, e
 			continue
 		}
 		if stringAt(pvc, "metadata", "uid") == oldUID {
-			if _, err := k.kubectl(ctx, k.cfg.Namespace, "", "delete", "pvc", name, "--wait=false"); err != nil {
+			if err := k.deleteWithUID(ctx, "/api/v1/namespaces/"+k.cfg.Namespace+"/persistentvolumeclaims/"+name, oldUID); err != nil {
 				return true, fmt.Errorf("delete old PVC %s: %w", name, err)
 			}
 		}
 	}
 	return true, nil
+}
+
+func (k *KubeOps) validateStableServices(ctx context.Context) error {
+	for _, service := range []string{"postgresql-rw", "postgresql-ro", "postgresql-r"} {
+		if _, err := k.get(ctx, k.cfg.Namespace, "service", service); err != nil {
+			return fmt.Errorf("stable service %s unavailable: %w", service, err)
+		}
+	}
+	return nil
 }
 
 func (k *KubeOps) WaitRecovery(ctx context.Context, source SourceState, backup BackupInfo) (RestoreState, error) {
@@ -675,10 +727,8 @@ func (k *KubeOps) WaitRecovery(ctx context.Context, source SourceState, backup B
 							return RestoreState{}, fmt.Errorf("recovery reused old PVC %s", name)
 						}
 					}
-					for _, service := range []string{"postgresql-rw", "postgresql-ro"} {
-						if _, err := k.get(ctx, k.cfg.Namespace, "service", service); err != nil {
-							return RestoreState{}, fmt.Errorf("stable service %s unavailable: %w", service, err)
-						}
+					if err := k.validateStableServices(ctx); err != nil {
+						return RestoreState{}, err
 					}
 					return RestoreState{ClusterUID: uid, BackupUID: backup.UID, PVCUIDs: pvcs}, nil
 				}

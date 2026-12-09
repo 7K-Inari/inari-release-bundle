@@ -127,8 +127,8 @@ this overlay. No such fallback is implicit in the workflow.
 
 `automated.selfHeal: true` is unchanged before, during, and after reset. Git
 renders only `bootstrap.recovery.backup.name=e2e-nightly-reset-current` and no
-creation-time plugins. After exact source deletion ArgoCD, not the driver,
-creates the new-UID/new-PVC recovery. The driver never patches an Application
+creation-time plugins. After UID-preconditioned source deletion ArgoCD, not the
+driver, creates the new-UID/new-PVC recovery. The driver never patches an Application
 or bootstrap and applies only `/spec/plugins` as `e2e-nightly-reset`.
 
 Writers are isolated before the marker and fresh Backup, so normal WAL replay
@@ -161,7 +161,7 @@ argo submit --from workflowtemplate/e2e-nightly-reset -n inari-e2e \
 Require a newly completed current Backup UID/backup ID after the marker;
 ArgoCD-created recovery with no initdb or creation plugins; exact
 marker/realm/OpenFGA assertions before reseed; three healthy instances; stable
-`postgresql-rw`/`-ro` DNS; DR plus ordinary API/UI smoke; cleanup; redaction;
+`postgresql-rw`/`-ro`/`-r` DNS; DR plus ordinary API/UI smoke; cleanup; redaction;
 timings; and semaphore evidence under `e2e/<uid>/reset/`. Verify
 `automated.selfHeal: true` throughout and a new backup server name only after
 proof. This reset does **not** claim a physical NATS restore.

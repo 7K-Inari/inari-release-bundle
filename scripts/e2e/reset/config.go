@@ -19,7 +19,7 @@ const (
 )
 
 var (
-	resetRunIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	resetRunIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	resetSHAPattern   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 

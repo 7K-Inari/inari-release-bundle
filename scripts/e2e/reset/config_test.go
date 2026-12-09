@@ -33,6 +33,16 @@ func TestLoadConfigValidatesExactDestructiveInputs(t *testing.T) {
 	}
 }
 
+func TestLoadConfigAcceptsRunIDBoundaries(t *testing.T) {
+	for _, runID := range []string{"a", strings.Repeat("a", 63)} {
+		env := validResetEnv()
+		env["E2E_RUN_ID"] = runID
+		if _, err := loadConfig(envFor(env)); err != nil {
+			t.Errorf("valid run ID length %d rejected: %v", len(runID), err)
+		}
+	}
+}
+
 func TestLoadConfigRejectsUnsafeInputs(t *testing.T) {
 	cases := map[string]struct {
 		key   string
@@ -42,6 +52,8 @@ func TestLoadConfigRejectsUnsafeInputs(t *testing.T) {
 		"namespace":       {"E2E_NAMESPACE", "default", "E2E_NAMESPACE"},
 		"confirmation":    {"RESET_CONFIRMATION", "yes", "RESET_CONFIRMATION"},
 		"run id":          {"E2E_RUN_ID", "UPPER", "E2E_RUN_ID"},
+		"trailing hyphen": {"E2E_RUN_ID", "run-", "E2E_RUN_ID"},
+		"too long run id": {"E2E_RUN_ID", strings.Repeat("a", 64), "E2E_RUN_ID"},
 		"source sha":      {"RESET_SOURCE_SHA", "main", "RESET_SOURCE_SHA"},
 		"mode":            {"RESET_MODE", "delete-everything", "RESET_MODE"},
 		"out dir":         {"OUT_DIR", "relative", "OUT_DIR"},

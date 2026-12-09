@@ -34,8 +34,8 @@ reuse stale content. Every run:
 1. isolates inari-server, OpenFGA, and Keycloak with run-scoped NetworkPolicies;
 2. commits a unique row in `public.e2e_nightly_reset_markers` containing run ID,
    random nonce, source Cluster UID, and commit timestamp;
-3. archives the previous Backup identity and deletes only the previous Backup
-   CR (not object-store data), then creates a new current Backup;
+3. archives the previous Backup identity, deletes only that exact Backup CR UID
+   (not object-store data), waits for deletion, then creates a new current Backup;
 4. requires a new UID, `completed` phase, non-empty backup ID and timestamps,
    marker-before-backup ordering, `method=plugin`, `target=primary`, and the
    current source cluster/server name;
@@ -53,9 +53,9 @@ validate synced Git/source/selfHeal/consent
   -> ensure source archiving
   -> create and validate fresh current Backup
   -> disable plugins
-  -> delete exact source Cluster and old PVC identities
+  -> delete only the validated source Cluster and old PVC UIDs
   -> ArgoCD creates recovery-only/plugin-free Cluster
-  -> wait for three healthy instances and stable postgresql-rw/-ro DNS
+  -> wait for three healthy instances and stable postgresql-rw/-ro/-r DNS
   -> exact marker + Keycloak realm + OpenFGA store-row assertions while isolated
   -> remove quiesce and recycle clients
   -> Chainsaw dr/restored-content (including OpenFGA API, before reseed)

@@ -203,6 +203,44 @@ func TestPreDeletionRollbackSurvivesCancellation(t *testing.T) {
 	}
 }
 
+func TestEvidenceFailuresRespectDeletionBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		artifact     string
+		postDeletion bool
+	}{
+		{name: "marker evidence", artifact: "marker.json"},
+		{name: "backup evidence", artifact: "backup.json"},
+		{name: "restore evidence", artifact: "restore.json", postDeletion: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			if err := os.Mkdir(filepath.Join(cfg.EvidenceDir, tc.artifact), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ops := newFakeResetOps()
+			ops.deleteStarted = true
+			report := &Report{RunID: cfg.RunID}
+			err := executeRecover(context.Background(), cfg, ops, report)
+			if err == nil || !report.Failed() {
+				t.Fatal("evidence failure was not surfaced")
+			}
+			joined := strings.Join(ops.calls, ",")
+			deleted := strings.Contains(joined, "delete-source")
+			if deleted != tc.postDeletion {
+				t.Fatalf("unexpected deletion boundary for %s: %v", tc.artifact, ops.calls)
+			}
+			if tc.postDeletion {
+				if strings.Contains(joined, "verify-content") || strings.Contains(joined, "unquiesce") {
+					t.Fatalf("post-deletion evidence failure released quarantine: %v", ops.calls)
+				}
+			} else if !strings.Contains(joined, "unquiesce") || !strings.Contains(joined, "set-plugins:postgresql") {
+				t.Fatalf("pre-deletion evidence failure did not roll back: %v", ops.calls)
+			}
+		})
+	}
+}
+
 func TestInvalidBackupStopsBeforeDeletion(t *testing.T) {
 	cfg := testConfig(t)
 	ops := newFakeResetOps()

@@ -58,6 +58,22 @@ func TestReportWritesRedactedEvidenceAndConcreteJUnit(t *testing.T) {
 	}
 }
 
+func TestRedactCoversCredentialKeyForms(t *testing.T) {
+	for _, input := range []string{
+		"client-secret=canary",
+		`"clientSecret":"canary"`,
+		"ACCESS_KEY_ID=canary",
+		`"secret": "canary"`,
+	} {
+		if got := redact(input); strings.Contains(got, "canary") {
+			t.Errorf("credential leaked through %q: %q", input, got)
+		}
+	}
+	if got := redact("postgresql service unavailable"); got != "postgresql service unavailable" {
+		t.Fatalf("non-secret diagnostic was changed: %q", got)
+	}
+}
+
 func TestEmptyReportIsFailureRatherThanSkippedSuccess(t *testing.T) {
 	report := &Report{RunID: "run"}
 	if err := report.WriteJUnit(filepath.Join(t.TempDir(), "junit.xml")); err != nil {

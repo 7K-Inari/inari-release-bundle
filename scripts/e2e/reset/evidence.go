@@ -27,7 +27,7 @@ type Report struct {
 	finalized bool
 }
 
-var sensitiveValuePattern = regexp.MustCompile(`(?i)(access[_-]?(?:secret[_-]?)?key|secret(?:[_-]access)?[_-]?key|password|token)(\s*["']?\s*[:=]\s*["']?)([^\s,"'}]+)`)
+var sensitiveValuePattern = regexp.MustCompile(`(?i)(access[_-]?(?:secret[_-]?)?key(?:[_-]?id)?|secret(?:[_-]access)?[_-]?key|client[_-]?secret|password|token|secret)(\s*["']?\s*[:=]\s*["']?)([^\s,"'}]+)`)
 
 func redact(value string) string {
 	return sensitiveValuePattern.ReplaceAllString(value, `${1}${2}[REDACTED]`)

@@ -296,8 +296,8 @@ to justify recurring chaos from implementation alone.
 The recovery-only platform overlay keeps `automated.selfHeal: true` before,
 during, and after reset. Git always renders
 `bootstrap.recovery.backup.name=e2e-nightly-reset-current` and no creation-time
-plugins. After exact source deletion ArgoCD, not the reset driver, recreates a
-new-UID/new-PVC recovery; there is no initdb path. Only `/spec/plugins` uses
+plugins. After UID-preconditioned source deletion ArgoCD, not the reset driver,
+recreates a new-UID/new-PVC recovery; there is no initdb path. Only `/spec/plugins` uses
 the `e2e-nightly-reset` field manager, after direct content proof and with a new
 server name. Every ordinary Cluster field remains ArgoCD-owned.
 
