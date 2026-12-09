@@ -73,7 +73,11 @@ k6 run --include-system-env-vars permissions-cache.js
 Shrink the shape with `LOAD_DURATION`/`LOAD_RATE`/`LOAD_VUS`/
 `LOAD_PACE_SECONDS` (same knobs the workflow's `load-duration` parameter
 sets for acceptance runs). Note `k6 inspect` needs
-`--include-system-env-vars` explicitly (unlike `k6 run`).
+`--include-system-env-vars` explicitly (unlike `k6 run`). CI inspects all
+three scenarios with the k6 1.7.0 image pinned by digest, dummy contract
+values, a read-only checkout, and container networking disabled; this catches
+init/options regressions without executing scenario functions or contacting
+an environment.
 
 **Do not run provisioning-outbox locally against the shared env without a
 reason** — it creates real tenant orgs (janitor-reaped after the retention
