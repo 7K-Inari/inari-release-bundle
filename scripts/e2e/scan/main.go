@@ -104,7 +104,10 @@ func run(getenv func(string) string, stdout io.Writer) int {
 	)
 	opts := Options{
 		PollInterval: 15 * time.Second,
-		ScanTimeout:  15 * time.Minute,
+		// A cold UI-bundle Trivy scan took 1203s in the release gate. Keep
+		// per-image headroom while the WorkflowTemplate's 55m overall deadline
+		// still bounds the complete three-image gate.
+		ScanTimeout: 30 * time.Minute,
 	}
 	if v := getenv("SCAN_POLL_INTERVAL_SECONDS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
