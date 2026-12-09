@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.0-rc.1](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.2.0...inari-server-v0.3.0-rc.1) (2026-12-09)
+
+
+### Features
+
+* **release:** add bundle-only RC cadence and pinned E2E ([7729766](https://github.com/7K-Inari/inari-release-bundle/commit/7729766aff7a5dfe484505d33786938dd6379d9b))
+
+
+### Bug Fixes
+
+* **charts:** double-space release-please marker comments for yamllint ([e6a1c8c](https://github.com/7K-Inari/inari-release-bundle/commit/e6a1c8cb68f6b58a0832863b988e979b7a854188))
+* **inari-server:** bump appVersion to v4.0.0 ([46a5981](https://github.com/7K-Inari/inari-release-bundle/commit/46a59810f007abf1ad8b6dde2d83b8ca28b6454e))
+* **inari-server:** bump appVersion to v4.1.0 ([d66e989](https://github.com/7K-Inari/inari-release-bundle/commit/d66e9890c7ab42467d3c5536db28f67be26e6be9))
+* **inari-server:** bump appVersion to v4.1.1 ([9a6624c](https://github.com/7K-Inari/inari-release-bundle/commit/9a6624c53727d265c4d388e97aea068cc1c928bd))
+* **inari-server:** refresh stable release v4.1.2 ([673ebb2](https://github.com/7K-Inari/inari-release-bundle/commit/673ebb2dfead14a562047d4ebc845473253609ee))
+* **inari-server:** refresh stable release v4.1.3 ([70e95d0](https://github.com/7K-Inari/inari-release-bundle/commit/70e95d06f792af1997ddd7edd51f12647c063178))
+* **inari-server:** refresh stable release v4.1.4 ([0ac136d](https://github.com/7K-Inari/inari-release-bundle/commit/0ac136d45e38537759f94e69c0f835ed6fabe4d0))
+* **release:** limit RC cadence to bundle charts ([951414a](https://github.com/7K-Inari/inari-release-bundle/commit/951414a11bc0b646a606e38f224b2be7303f1441))
+* **release:** open immutable bundle RC window ([680d7c8](https://github.com/7K-Inari/inari-release-bundle/commit/680d7c8857f6aaf85f1189109586682110b39a3d))
+* **release:** open immutable bundle RC window ([762b47d](https://github.com/7K-Inari/inari-release-bundle/commit/762b47d1e469be014a7627632a7de6782f2b4870))
+
 ## [0.2.0](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.1.9...inari-server-v0.2.0) (2026-11-13)
 
 
