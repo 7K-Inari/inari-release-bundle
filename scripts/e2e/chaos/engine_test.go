@@ -158,3 +158,85 @@ func TestEmptyTargetsNeverRender(t *testing.T) {
 		t.Fatal("empty target snapshot accepted")
 	}
 }
+
+func evidencePod(name, uid, node string) Pod {
+	pod := Pod{}
+	pod.Metadata.Name = name
+	pod.Metadata.Namespace = e2eNamespace
+	pod.Metadata.UID = uid
+	pod.Spec.NodeName = node
+	pod.Spec.Containers = []Container{{Name: "nats"}}
+	pod.Status.Phase = "Running"
+	pod.Status.Conditions = []Condition{{Type: "Ready", Status: "True"}}
+	return pod
+}
+
+func TestNetworkTargetEvidence(t *testing.T) {
+	pods := []Pod{
+		evidencePod("nats-2", "uid-2", "k8s-worker-3"),
+		evidencePod("nats-0", "uid-0", "k8s-worker-1"),
+		evidencePod("nats-1", "uid-1", "k8s-worker-2"),
+	}
+	targets, err := readyTargetEvidence(pods, "nats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 3 {
+		t.Fatalf("target count=%d, want 3", len(targets))
+	}
+	for i, want := range []TargetEvidence{
+		{Pod: "nats-0", UID: "uid-0", Node: "k8s-worker-1", Container: "nats"},
+		{Pod: "nats-1", UID: "uid-1", Node: "k8s-worker-2", Container: "nats"},
+		{Pod: "nats-2", UID: "uid-2", Node: "k8s-worker-3", Container: "nats"},
+	} {
+		if targets[i] != want {
+			t.Errorf("target[%d]=%+v, want %+v", i, targets[i], want)
+		}
+	}
+
+	for _, tt := range []struct {
+		name   string
+		mutate func(*Pod)
+		want   string
+	}{
+		{name: "missing UID", mutate: func(p *Pod) { p.Metadata.UID = "" }, want: "UID"},
+		{name: "missing node", mutate: func(p *Pod) { p.Spec.NodeName = "" }, want: "node"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := evidencePod("nats-0", "uid-0", "k8s-worker-1")
+			tt.mutate(&pod)
+			if _, err := readyTargetEvidence([]Pod{pod}, "nats"); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error=%v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestNetworkTargetCoverage(t *testing.T) {
+	valid := []TargetEvidence{
+		{Pod: "nats-0", UID: "uid-0", Node: "k8s-worker-1", Container: "nats"},
+		{Pod: "nats-1", UID: "uid-1", Node: "k8s-worker-2", Container: "nats"},
+		{Pod: "nats-2", UID: "uid-2", Node: "k8s-worker-3", Container: "nats"},
+	}
+	if err := validateTargetCoverage("nats-outage", valid); err != nil {
+		t.Fatalf("valid three-worker snapshot rejected: %v", err)
+	}
+	for _, tt := range []struct {
+		name    string
+		targets []TargetEvidence
+		want    string
+	}{
+		{name: "missing worker", targets: valid[:2], want: "worker"},
+		{name: "duplicate worker", targets: []TargetEvidence{valid[0], valid[0], valid[2]}, want: "duplicate"},
+		{name: "unexpected worker", targets: []TargetEvidence{valid[0], valid[1], {Pod: "nats-2", UID: "uid-2", Node: "other", Container: "nats"}}, want: "worker"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := validateTargetCoverage("nats-outage", tt.targets); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error=%v, want substring %q", err, tt.want)
+			}
+		})
+	}
+	if err := validateTargetCoverage("keycloak-latency", valid[:2]); err != nil {
+		t.Fatalf("non-NATS scenario unexpectedly requires three workers: %v", err)
+	}
+}

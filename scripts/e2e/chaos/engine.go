@@ -115,12 +115,20 @@ var engineRegistry = map[string]engineDefinition{
 	"negative-control":    {Key: "negative-control", Fault: "pod-network-loss", DurationSeconds: 120, TargetContainer: "server", LossPercent: 100, Playwright: true},
 }
 
+type TargetEvidence struct {
+	Pod       string `json:"pod"`
+	UID       string `json:"uid"`
+	Node      string `json:"node"`
+	Container string `json:"container"`
+}
+
 type Engine struct {
 	Definition        engineDefinition
 	Name              string
 	ExperimentName    string
 	ResultName        string
 	TargetPods        []string
+	Targets           []TargetEvidence
 	Manifest          []byte
 	Experiment        []byte
 	ExperimentApplied bool
@@ -251,23 +259,29 @@ func (e *Engine) WriteManifests(evidenceDir string) error {
 	return nil
 }
 
+type Container struct {
+	Name string `json:"name"`
+}
+
+type Condition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
 type Pod struct {
 	Metadata struct {
 		Name      string            `json:"name"`
 		Namespace string            `json:"namespace"`
 		Labels    map[string]string `json:"labels"`
+		UID       string            `json:"uid"`
 	} `json:"metadata"`
 	Spec struct {
-		Containers []struct {
-			Name string `json:"name"`
-		} `json:"containers"`
+		NodeName   string      `json:"nodeName"`
+		Containers []Container `json:"containers"`
 	} `json:"spec"`
 	Status struct {
-		Phase      string `json:"phase"`
-		Conditions []struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
-		} `json:"conditions"`
+		Phase      string      `json:"phase"`
+		Conditions []Condition `json:"conditions"`
 	} `json:"status"`
 }
 
@@ -311,8 +325,24 @@ func listPods(ctx context.Context, kube *KubeClient, selector string) ([]Pod, er
 	return list.Items, nil
 }
 
-func readyPodNames(pods []Pod, container string) ([]string, error) {
-	var names []string
+func newTargetEvidence(pod Pod, container string) (TargetEvidence, error) {
+	target := TargetEvidence{Pod: pod.Metadata.Name, UID: pod.Metadata.UID, Node: pod.Spec.NodeName, Container: container}
+	if target.Pod == "" {
+		return TargetEvidence{}, fmt.Errorf("target pod name is empty")
+	}
+	if target.UID == "" {
+		return TargetEvidence{}, fmt.Errorf("target pod %s has no UID", target.Pod)
+	}
+	if target.Node == "" {
+		return TargetEvidence{}, fmt.Errorf("target pod %s has no node", target.Pod)
+	}
+	return target, nil
+}
+
+func readyTargetEvidence(pods []Pod, container string) ([]TargetEvidence, error) {
+	var targets []TargetEvidence
+	seenPods := map[string]bool{}
+	seenUIDs := map[string]bool{}
 	for _, pod := range pods {
 		if !pod.Ready() {
 			continue
@@ -320,13 +350,67 @@ func readyPodNames(pods []Pod, container string) ([]string, error) {
 		if !pod.HasContainer(container) {
 			return nil, fmt.Errorf("target pod %s has no %q container", pod.Metadata.Name, container)
 		}
-		names = append(names, pod.Metadata.Name)
+		target, err := newTargetEvidence(pod, container)
+		if err != nil {
+			return nil, err
+		}
+		if seenPods[target.Pod] {
+			return nil, fmt.Errorf("duplicate target pod %q", target.Pod)
+		}
+		if seenUIDs[target.UID] {
+			return nil, fmt.Errorf("duplicate target UID %q", target.UID)
+		}
+		seenPods[target.Pod] = true
+		seenUIDs[target.UID] = true
+		targets = append(targets, target)
 	}
-	sort.Strings(names)
-	return names, nil
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Pod < targets[j].Pod })
+	return targets, nil
 }
 
-func resolveTargets(ctx context.Context, cfg Config, kube *KubeClient, key string) ([]string, error) {
+func targetNames(targets []TargetEvidence) []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.Pod)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func validateTargetCoverage(key string, targets []TargetEvidence) error {
+	if key != "nats-outage" {
+		return nil
+	}
+	wantWorkers := []string{"k8s-worker-1", "k8s-worker-2", "k8s-worker-3"}
+	if len(targets) != len(wantWorkers) {
+		return fmt.Errorf("NATS target coverage has %d targets across workers, want exactly 3 on %s", len(targets), strings.Join(wantWorkers, ","))
+	}
+	seenPods := map[string]bool{}
+	seenUIDs := map[string]bool{}
+	seenWorkers := map[string]bool{}
+	for _, target := range targets {
+		if seenPods[target.Pod] {
+			return fmt.Errorf("duplicate target pod %q", target.Pod)
+		}
+		if seenUIDs[target.UID] {
+			return fmt.Errorf("duplicate target UID %q", target.UID)
+		}
+		if seenWorkers[target.Node] {
+			return fmt.Errorf("duplicate worker %q in NATS target coverage", target.Node)
+		}
+		seenPods[target.Pod] = true
+		seenUIDs[target.UID] = true
+		seenWorkers[target.Node] = true
+	}
+	for _, worker := range wantWorkers {
+		if !seenWorkers[worker] {
+			return fmt.Errorf("NATS target coverage workers missing %q", worker)
+		}
+	}
+	return nil
+}
+
+func resolveTargetSnapshot(ctx context.Context, cfg Config, kube *KubeClient, key string) ([]TargetEvidence, error) {
 	def := engineRegistry[key]
 	if key == "cnpg-primary-delete" {
 		raw, err := kube.GetJSON(ctx, "cluster.postgresql.cnpg.io", "postgresql")
@@ -353,7 +437,11 @@ func resolveTargets(ctx context.Context, cfg Config, kube *KubeClient, key strin
 				if !pod.Ready() || !pod.HasContainer("postgres") {
 					return nil, fmt.Errorf("CNPG primary %s is not a Ready postgres pod", pod.Metadata.Name)
 				}
-				return []string{pod.Metadata.Name}, nil
+				target, err := newTargetEvidence(pod, "postgres")
+				if err != nil {
+					return nil, err
+				}
+				return []TargetEvidence{target}, nil
 			}
 		}
 		return nil, fmt.Errorf("CNPG primary %s is absent from the e2e pod snapshot", cluster.Status.CurrentPrimary)
@@ -363,38 +451,38 @@ func resolveTargets(ctx context.Context, cfg Config, kube *KubeClient, key strin
 		if err != nil {
 			return nil, err
 		}
-		names, err := readyPodNames(pods, def.TargetContainer)
+		targets, err := readyTargetEvidence(pods, def.TargetContainer)
 		if err != nil {
 			return nil, err
 		}
-		if len(names) != 3 {
-			return nil, fmt.Errorf("NATS target snapshot has %d Ready pods, want exactly 3", len(names))
+		if err := validateTargetCoverage(key, targets); err != nil {
+			return nil, err
 		}
-		return names, nil
+		return targets, nil
 	}
 	pods, err := listPods(ctx, kube, "app.kubernetes.io/name=inari-server,app.kubernetes.io/instance=inari-server,app.kubernetes.io/component=inari-server")
 	if err != nil {
 		return nil, err
 	}
-	names, err := readyPodNames(pods, def.TargetContainer)
+	targets, err := readyTargetEvidence(pods, def.TargetContainer)
 	if err != nil {
 		return nil, err
 	}
-	if len(names) == 0 {
+	if len(targets) == 0 {
 		return nil, fmt.Errorf("no Ready inari-server targets")
 	}
 	switch key {
 	case "server-pod-delete":
-		if len(names) != 2 {
-			return nil, fmt.Errorf("server replacement requires exactly 2 Ready replicas, got %d", len(names))
+		if len(targets) != 2 {
+			return nil, fmt.Errorf("server replacement requires exactly 2 Ready replicas, got %d", len(targets))
 		}
-		return names[:1], nil
+		return targets[:1], nil
 	case "negative-control":
-		if len(names) != 2 {
-			return nil, fmt.Errorf("negative control requires exactly 2 Ready replicas, got %d", len(names))
+		if len(targets) != 2 {
+			return nil, fmt.Errorf("negative control requires exactly 2 Ready replicas, got %d", len(targets))
 		}
 	}
-	return names, nil
+	return targets, nil
 }
 
 func preflight(ctx context.Context, kube *KubeClient) error {

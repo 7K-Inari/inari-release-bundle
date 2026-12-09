@@ -116,24 +116,32 @@ func execute(ctx context.Context, cfg Config, report *Report, kube *KubeClient, 
 			report.Add("OpenFGA fresh tenant/token prevalidation", nil, "fresh object readable; PEP cache TTL expired before timeout window")
 		}
 
-		targets, err := resolveTargets(ctx, cfg, kube, key)
+		targets, err := resolveTargetSnapshot(ctx, cfg, kube, key)
 		if err != nil {
 			report.Add(key+" target snapshot", err, "empty or invalid targets fail closed; no engine applied")
 			break
 		}
-		engine, err := renderEngine(cfg, key, targets)
+		names := targetNames(targets)
+		engine, err := renderEngine(cfg, key, names)
 		if err != nil {
 			report.Add(key+" manifest rendering", err, "")
 			break
 		}
+		engine.Targets = append([]TargetEvidence(nil), targets...)
 		if err := engine.WriteManifests(cfg.EvidenceDir); err != nil {
 			report.Add(key+" evidence setup", err, "")
 			break
 		}
-		targetEvidence, _ := json.MarshalIndent(map[string]any{
-			"engine": engine.Name, "pods": targets, "destinationHosts": engine.Definition.DestinationHosts,
+		targetEvidence, err := json.MarshalIndent(map[string]any{
+			"engine": engine.Name, "pods": names, "targets": targets, "destinationHosts": engine.Definition.DestinationHosts,
 		}, "", "  ")
-		_ = os.WriteFile(filepath.Join(cfg.EvidenceDir, "target-"+key+".json"), append(targetEvidence, '\n'), 0o644)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(cfg.EvidenceDir, "target-"+key+".json"), append(targetEvidence, '\n'), 0o644)
+		}
+		if err != nil {
+			report.Add(key+" target evidence", err, "no engine applied")
+			break
+		}
 		report.Add(key+" target snapshot", nil, string(targetEvidence))
 
 		// Record intent before apply so even a partially successful API write is
