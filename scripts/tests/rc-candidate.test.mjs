@@ -9,6 +9,7 @@ import * as candidateTools from "../rc-candidate.mjs";
 import {
   candidateMarkdown,
   canonicalJson,
+  normalizeChartLock,
   removeTempTree,
   resolveCandidate,
   updateChartAnnotations,
@@ -233,6 +234,21 @@ describe("strict release versions", () => {
     assert.equal(validateVersion("1.2.3", "stable"), true);
     assert.throws(() => validateVersion("1.2.3-rc.1", "stable"));
     assert.throws(() => validateVersion("01.2.3", "stable"));
+  });
+});
+
+describe("normalized chart packaging", () => {
+  it("pins only the generated Chart.lock timestamp", () => {
+    const lock = `dependencies:\n- name: redis\n  repository: https://charts.bitnami.com/bitnami\n  version: 28.3.10\ndigest: sha256:0a4086f57fb5c1e6268940780a593bad506398ecdac3a7d2ba7fa6154c791f37\ngenerated: "2026-12-09T06:30:51.533926942Z"\n`;
+    const later = lock.replace("2026-12-09T06:30:51.533926942Z", "2026-12-09T06:31:48.660190042Z");
+    const normalized = normalizeChartLock(lock);
+    assert.equal(normalizeChartLock(later), normalized);
+    assert.match(normalized, /generated: "1970-01-01T00:00:00Z"/);
+    assert.match(normalized, /name: redis/);
+    assert.match(normalized, /version: 28\.3\.10/);
+    assert.match(normalized, /digest: sha256:0a4086f57fb5c1e6268940780a593bad506398ecdac3a7d2ba7fa6154c791f37/);
+    assert.throws(() => normalizeChartLock(lock.replace(/^generated:.*\n/m, "")), /exactly one generated/);
+    assert.throws(() => normalizeChartLock(`${lock}generated: "2026-12-09T06:32:00Z"\n`), /exactly one generated/);
   });
 });
 
