@@ -5,6 +5,7 @@ package suite
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -311,6 +312,16 @@ func HAAgentLeaderFailover(t TB, e *Env) {
 	require.NoError(t, err, "HA(d3): restoring agent chart arguments")
 }
 
+// scaffoldProbeName scopes the HA scaffold to this workflow. Scaffold creation
+// is intentionally idempotent by template and values: fixed values would reuse
+// a previous candidate's failed run instead of proving the current survivor.
+func scaffoldProbeName(runID string, now time.Time) string {
+	if strings.TrimSpace(runID) == "" {
+		runID = strconv.FormatInt(now.UnixNano(), 10)
+	}
+	return "ha-probe-" + runID
+}
+
 // --- HA(a): delete one server pod mid-run -----------------------------------
 // The surviving replica must keep serving (readiness-gated: zero failed
 // probes), and the claim-based loops (outbox relay + scaffold reconcile —
@@ -373,9 +384,12 @@ func HAPodKill(t TB, e *Env) {
 
 	// A fresh scaffold run must still reach completed on the survivor. The
 	// go-service skeleton templates .Values.goVersion/.Values.port too; the
-	// renderer does not inject schema defaults, so pass all four.
+	// renderer does not inject schema defaults, so pass all four. Scope the
+	// service identity to this workflow so idempotency cannot reuse an older
+	// candidate's failed run.
+	probeName := scaffoldProbeName(os.Getenv("E2E_RUN_ID"), time.Now())
 	runID, err := e.API.CreateScaffoldRun(map[string]any{
-		"serviceName": "ha-probe", "module": "github.com/e2e/ha-probe",
+		"serviceName": probeName, "module": "github.com/e2e/" + probeName,
 		"goVersion": "1.23", "port": 8080,
 	})
 	require.NoError(t, err, "HA(a): scaffold run creation failed")
