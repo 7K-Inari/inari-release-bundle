@@ -100,6 +100,11 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
     verbs: ["list", "get"]
+  # The native CNPG EOT k8sProbe runs as this runner, not the Argo driver.
+  # Keep this read-only cluster-presence grant separate from the driver's reads.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["replicationcontrollers"]
     verbs: ["get", "list"]
