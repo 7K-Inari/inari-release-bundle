@@ -1,0 +1,49 @@
+# CNPG Barman Cloud object storage. Secret values are projected only by
+# cnpg-backup-credentials.yaml; this manifest contains references, never keys.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: garage-e2e-cnpg
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  configuration:
+    destinationPath: s3://inari-e2e-cnpg-backups/
+    endpointURL: http://garage.garage.svc.cluster.local:3900
+    s3AddressingStyle: path
+    s3Credentials:
+      accessKeyId:
+        name: cnpg-backup-garage
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: cnpg-backup-garage
+        key: ACCESS_SECRET_KEY
+      region:
+        name: cnpg-backup-garage
+        key: REGION
+    data:
+      compression: gzip
+    wal:
+      compression: gzip
+      maxParallel: 4
+  retentionPolicy: 30d
+---
+# Schedule inventory only through the implementation/manual-proof gates. A
+# later reviewed PR may enable this after a green manual restore. The reset
+# always takes its own fresh on-demand Backup/e2e-nightly-reset-current.
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: e2e-nightly-reset-schedule
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  # Six-field CNPG cron (seconds first): daily at 00:00 UTC.
+  schedule: "0 0 0 * * *"
+  suspend: true
+  immediate: false
+  backupOwnerReference: self
+  method: plugin
+  target: primary
+  cluster:
+    name: postgresql

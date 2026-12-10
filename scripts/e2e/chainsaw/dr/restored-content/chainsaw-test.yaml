@@ -1,48 +1,75 @@
-# Post-restore verification for dr-drill.sh — goes beyond the bootstrap
-# smoke set: proves the backup content actually landed, not just that the
-# stack is healthy (a fresh bootstrap is healthy without any restore).
-#
-# Expects a backup taken from a fully deployed stack (inari-server running,
-# so the inari DB has application tables and the OpenFGA store exists).
+# Post-restore proof for the semaphore-coordinated nightly reset. Runtime
+# values come from the reset driver's non-secret dr-values.yaml artifact.
+# These checks run BEFORE reseed and before backup archiving is re-enabled, so
+# a healthy initdb or an application-recreated store cannot masquerade as DR.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: restored-content
   labels:
-    # Deliberately NOT in the smoke set: PostSync hooks must never select
-    # these (they would fail on a fresh install where nothing was restored).
     e2e.inari.io/set: dr
     e2e.inari.io/tier: p0
 spec:
   steps:
-  - name: PostgreSQL restored content (realm row + inari tables)
+  - name: fresh recovery identity and exact PostgreSQL marker/rows
     try:
     - script:
         env:
         - name: NAMESPACE
           value: ($namespace)
+        - name: RUN_ID
+          value: ($values.reset.runId)
+        - name: NONCE
+          value: ($values.reset.nonce)
+        - name: SOURCE_UID
+          value: ($values.reset.sourceClusterUid)
+        - name: RESTORE_UID
+          value: ($values.reset.restoreClusterUid)
+        - name: BACKUP_UID
+          value: ($values.reset.backupUid)
+        - name: COMMITTED_AT_UNIX
+          value: "($values.reset.committedAtUnix)"
         content: |
           set -eu
+          command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
+          if [ "$RUN_ID" != "legacy" ]; then
+            cluster=$(kubectl -n "$NAMESPACE" get cluster postgresql -o json)
+            actual_restore=$(printf '%s' "$cluster" | jq -r '.metadata.uid // ""')
+            [ "$actual_restore" = "$RESTORE_UID" ] || {
+              echo "restore UID $actual_restore does not match proven $RESTORE_UID" >&2; exit 1; }
+            [ "$actual_restore" != "$SOURCE_UID" ] || {
+              echo "recovery reused source Cluster UID $SOURCE_UID" >&2; exit 1; }
+            plugins=$(printf '%s' "$cluster" | jq -c '.spec.plugins // []')
+            [ "$plugins" = "[]" ] || {
+              echo "backup plugins were enabled before restored-content proof" >&2; exit 1; }
+            actual_backup=$(kubectl -n "$NAMESPACE" get backup e2e-nightly-reset-current \
+              -o jsonpath='{.metadata.uid}')
+            [ "$actual_backup" = "$BACKUP_UID" ] || {
+              echo "current Backup UID $actual_backup does not match $BACKUP_UID" >&2; exit 1; }
+          fi
           primary=$(kubectl -n "$NAMESPACE" get pod \
             -l "cnpg.io/cluster=postgresql,cnpg.io/instanceRole=primary" \
             -o jsonpath='{.items[0].metadata.name}')
-          if [ -z "$primary" ]; then
-            echo "no CNPG primary pod found for cluster postgresql" >&2
-            exit 1
+          [ -n "$primary" ] || { echo "no CNPG primary pod found" >&2; exit 1; }
+          if [ "$RUN_ID" != "legacy" ]; then
+            marker=$(kubectl -n "$NAMESPACE" exec -i "$primary" -c postgres -- \
+              psql -U postgres -d inari -v ON_ERROR_STOP=1 -At -F '|' -c \
+              "SELECT run_id,nonce,source_cluster_uid,extract(epoch from committed_at)::bigint FROM public.e2e_nightly_reset_markers WHERE run_id='$RUN_ID'")
+            expected="$RUN_ID|$NONCE|$SOURCE_UID|$COMMITTED_AT_UNIX"
+            [ "$marker" = "$expected" ] || {
+              echo "restored marker mismatch: got ${marker:-<none>}, want $expected" >&2; exit 1; }
           fi
           realms=$(kubectl -n "$NAMESPACE" exec -i "$primary" -c postgres -- \
-            psql -U postgres -d keycloak -Atc "SELECT count(*) FROM realm WHERE name='inari'")
-          if [ "$realms" != "1" ]; then
-            echo "realm 'inari' row missing from keycloak DB post-restore (count: ${realms:-<none>})" >&2
-            exit 1
-          fi
+            psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM realm WHERE name='inari'")
+          [ "$realms" = "1" ] || {
+            echo "expected one restored Keycloak realm row, got ${realms:-<none>}" >&2; exit 1; }
           tables=$(kubectl -n "$NAMESPACE" exec -i "$primary" -c postgres -- \
-            psql -U postgres -d inari -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
-          if [ "$tables" -le 0 ]; then
-            echo "no public tables in inari DB post-restore — pg restore did not land" >&2
-            exit 1
-          fi
-  - name: OpenFGA store 'inari' restored
+            psql -U postgres -d inari -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
+          [ "$tables" -gt 0 ] || {
+            echo "no public application tables after restore" >&2; exit 1; }
+  - name: OpenFGA store inari restored before reseed
     try:
     - script:
         env:
@@ -53,6 +80,6 @@ spec:
           if ! kubectl -n "$NAMESPACE" exec deployment/nats-box -- \
               curl -sfS http://openfga:8080/stores \
               | jq -e '.stores[] | select(.name == "inari")' > /dev/null; then
-            echo "OpenFGA store 'inari' missing post-restore" >&2
+            echo "OpenFGA store 'inari' missing before reseed" >&2
             exit 1
           fi

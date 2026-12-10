@@ -23,7 +23,7 @@ func TestWeeklyScheduleRemainsLoadOnly(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^\s+default: load$`).MatchString(weekly) {
 		t.Fatalf("weekly schedule must stay load-only until activation gates:\n%s", weekly)
 	}
-	if !strings.Contains(weekly, "reset is still a suspended placeholder") || !strings.Contains(weekly, "recurring chaos is NOT live") {
+	if !strings.Contains(weekly, "reset is implemented but suspended pending manual/scheduled restore proofs") || !strings.Contains(weekly, "recurring chaos is NOT live") {
 		t.Fatal("weekly workflow does not record the unmet activation gate")
 	}
 	reset := repoFile(t, "gitops", "e2e", "argo-workflows", "cronworkflow-nightly-reset.yaml")

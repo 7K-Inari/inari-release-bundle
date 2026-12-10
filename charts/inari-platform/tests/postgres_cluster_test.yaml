@@ -187,3 +187,144 @@ tests:
       # only inari-db + inari-db-role-openfga remain
       - hasDocuments:
           count: 2
+  - it: disables backup and recovery by default
+    template: postgres/cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - notExists:
+          path: spec.plugins
+      - notExists:
+          path: spec.backup
+      - exists:
+          path: spec.bootstrap.initdb
+      - notExists:
+          path: spec.bootstrap.recovery
+  - it: renders the barman plugin and primary backup target when backup is enabled
+    template: postgres/cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      postgresql.backup.enabled: true
+      postgresql.backup.objectStoreName: garage-e2e-cnpg
+      postgresql.backup.serverName: postgresql-run-abc123
+      postgresql.backup.target: primary
+    asserts:
+      - equal:
+          path: spec.plugins[0].name
+          value: barman-cloud.cloudnative-pg.io
+      - equal:
+          path: spec.plugins[0].isWALArchiver
+          value: true
+      - equal:
+          path: spec.plugins[0].parameters.barmanObjectName
+          value: garage-e2e-cnpg
+      - equal:
+          path: spec.plugins[0].parameters.serverName
+          value: postgresql-run-abc123
+      - equal:
+          path: spec.backup.target
+          value: primary
+      - exists:
+          path: spec.bootstrap.initdb
+  - it: defaults the backup server name to the cluster name
+    template: postgres/cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      postgresql.backup.enabled: true
+      postgresql.backup.objectStoreName: garage-e2e-cnpg
+    asserts:
+      - equal:
+          path: spec.plugins[0].parameters.serverName
+          value: postgresql
+  - it: renders recovery-only creation without initdb or backup plugins
+    template: postgres/cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      postgresql.recovery.enabled: true
+      postgresql.recovery.backupName: e2e-nightly-reset-current
+    asserts:
+      - notExists:
+          path: spec.bootstrap.initdb
+      - equal:
+          path: spec.bootstrap.recovery.backup.name
+          value: e2e-nightly-reset-current
+      - equal:
+          path: spec.bootstrap.recovery.database
+          value: inari
+      - equal:
+          path: spec.bootstrap.recovery.owner
+          value: inari
+      - equal:
+          path: spec.bootstrap.recovery.secret.name
+          value: inari-db
+      - notExists:
+          path: spec.bootstrap.recovery.recoveryTarget
+      - notExists:
+          path: spec.plugins
+      - contains:
+          path: spec.managed.roles
+          content:
+            name: openfga
+            ensure: present
+            login: true
+            passwordSecret:
+              name: inari-db-role-openfga
+  - it: permits post-proof backup archiving alongside the retained recovery identity
+    template: postgres/cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      postgresql.recovery.enabled: true
+      postgresql.recovery.backupName: e2e-nightly-reset-current
+      postgresql.backup.enabled: true
+      postgresql.backup.objectStoreName: garage-e2e-cnpg
+      postgresql.backup.serverName: postgresql-restored-abc123
+    asserts:
+      - equal:
+          path: spec.bootstrap.recovery.backup.name
+          value: e2e-nightly-reset-current
+      - equal:
+          path: spec.plugins[0].parameters.serverName
+          value: postgresql-restored-abc123
+      - notExists:
+          path: spec.bootstrap.initdb
+  - it: requires a backup object store when backup is enabled
+    template: postgres/cluster.yaml
+    set:
+      postgresql.backup.enabled: true
+    asserts:
+      - failedTemplate: {}
+  - it: requires a fixed backup name when recovery is enabled
+    template: postgres/cluster.yaml
+    set:
+      postgresql.recovery.enabled: true
+    asserts:
+      - failedTemplate: {}
+  - it: renders the nightly reset consent annotation only when explicitly allowed
+    template: postgres/cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      dataProtection.allowNightlyReset: true
+    asserts:
+      - equal:
+          path: metadata.annotations["e2e.inari.io/allow-nightly-reset"]
+          value: "true"
+      - notExists:
+          path: metadata.annotations["argocd.argoproj.io/sync-options"]
+  - it: refuses nightly reset on a cluster protected from uninstall
+    template: postgres/cluster.yaml
+    set:
+      dataProtection.allowNightlyReset: true
+      dataProtection.keepOnUninstall: true
+    asserts:
+      - failedTemplate: {}

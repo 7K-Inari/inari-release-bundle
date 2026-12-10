@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json.schemastore.org/chart",
   "title": "inari-platform values",
   "type": "object",
   "properties": {
@@ -23,6 +22,38 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "backup": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "objectStoreName": {
+              "type": "string"
+            },
+            "serverName": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string",
+              "enum": [
+                "primary",
+                "prefer-standby"
+              ]
+            }
+          }
+        },
+        "recovery": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "backupName": {
+              "type": "string"
+            }
+          }
         },
         "auth": {
           "type": "object",
@@ -322,6 +353,10 @@
         "keepOnUninstall": {
           "type": "boolean",
           "description": "Add argocd.argoproj.io/sync-options=Prune=false and helm.sh/resource-policy=keep to the CNPG Cluster so a prune/uninstall does not wipe the database."
+        },
+        "allowNightlyReset": {
+          "type": "boolean",
+          "description": "Explicit disposable-e2e reset consent; incompatible with keepOnUninstall."
         }
       }
     },
@@ -347,6 +382,99 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "postgresql": {
+            "properties": {
+              "backup": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "postgresql": {
+            "properties": {
+              "backup": {
+                "required": [
+                  "objectStoreName"
+                ],
+                "properties": {
+                  "objectStoreName": {
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "postgresql": {
+            "properties": {
+              "recovery": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "postgresql": {
+            "properties": {
+              "recovery": {
+                "required": [
+                  "backupName"
+                ],
+                "properties": {
+                  "backupName": {
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "dataProtection": {
+            "required": [
+              "allowNightlyReset",
+              "keepOnUninstall"
+            ],
+            "properties": {
+              "allowNightlyReset": {
+                "const": true
+              },
+              "keepOnUninstall": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {}
+      }
+    },
     {
       "if": {
         "properties": {

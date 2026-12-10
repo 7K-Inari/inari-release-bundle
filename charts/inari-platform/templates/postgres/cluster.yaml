@@ -1,13 +1,22 @@
 {{- if .Values.postgresql.enabled }}
+{{- if and .Values.dataProtection.allowNightlyReset .Values.dataProtection.keepOnUninstall }}
+{{- fail "dataProtection.allowNightlyReset cannot be combined with dataProtection.keepOnUninstall" }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: {{ .Values.postgresql.clusterName }}
-  {{- if .Values.dataProtection.keepOnUninstall }}
+  {{- if or .Values.dataProtection.keepOnUninstall .Values.dataProtection.allowNightlyReset }}
   annotations:
+    {{- if .Values.dataProtection.keepOnUninstall }}
     # Survive ArgoCD prune / helm uninstall — the database and its PVCs stay.
     "argocd.argoproj.io/sync-options": Prune=false
     "helm.sh/resource-policy": keep
+    {{- end }}
+    {{- if .Values.dataProtection.allowNightlyReset }}
+    # Explicit disposable-e2e consent; the reset driver refuses without it.
+    "e2e.inari.io/allow-nightly-reset": "true"
+    {{- end }}
   {{- end }}
   labels:
     {{- include "platform-config.componentLabels" (dict "root" . "component" "postgresql") | nindent 4 }}
@@ -21,12 +30,32 @@ spec:
   storage:
     size: {{ .Values.postgresql.storageSize }}
   {{- end }}
+  {{- if .Values.postgresql.backup.enabled }}
+  backup:
+    target: {{ .Values.postgresql.backup.target }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ required "postgresql.backup.objectStoreName is required when postgresql.backup.enabled=true" .Values.postgresql.backup.objectStoreName }}
+        serverName: {{ .Values.postgresql.backup.serverName | default .Values.postgresql.clusterName }}
+  {{- end }}
   bootstrap:
+    {{- if .Values.postgresql.recovery.enabled }}
+    recovery:
+      backup:
+        name: {{ required "postgresql.recovery.backupName is required when postgresql.recovery.enabled=true" .Values.postgresql.recovery.backupName }}
+      database: inari
+      owner: inari
+      secret:
+        name: {{ include "platform-config.dbSecretName" . }}
+    {{- else }}
     initdb:
       database: inari
       owner: inari
       secret:
         name: {{ include "platform-config.dbSecretName" . }}
+    {{- end }}
   # Declarative role management: passwords live in the db secret and stay in
   # sync on rotation/upgrade (no one-shot postInit drift). Database objects
   # are separate Database CRs below.

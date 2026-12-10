@@ -98,3 +98,75 @@ unless `--keep` is passed.
   deleted out of band.
 - OpenFGA/NATS steps skip with a warning when the backup has no data for them;
   that is expected for pre-control-plane backups.
+
+## Persistent e2e CNPG physical recovery (implementation-only until Wave 5)
+
+The legacy procedures above are logical, kind-based M0 drills. The persistent
+**inari-e2e** environment instead uses the CNPG Barman Cloud plugin and a
+semaphore-coordinated Argo WorkflowTemplate in
+`gitops/e2e/argo-workflows/workflowtemplate-e2e-nightly-reset.yaml`. The two
+mechanisms have different evidence contracts; a logical-drill result is not a
+CNPG physical-restore result.
+
+### Owner prerequisites and scope
+
+Before any later manual proof, an owner must create a dedicated Garage bucket
+and a key with read/write on only that bucket (`owner=false`), then store its
+access key ID and secret access key in Vault `inari-e2e/cnpg-backup`. The ESO
+projection contains no plaintext in Git and does not reuse the Argo artifact
+credential. The reset CronWorkflow and ScheduledBackup remain suspended; the
+ScheduledBackup also has `immediate: false`.
+
+The recovery-only e2e overlay requires the **existing** healthy
+`Cluster/postgresql`. It must not be used to initialize an empty namespace. A
+new namespace needs a separate reviewed day-0 revision that performs initdb,
+enables initial archiving, creates a valid current Backup, and only then adopts
+this overlay. No such fallback is implicit in the workflow.
+
+### Reconciliation and failure safety
+
+`automated.selfHeal: true` is unchanged before, during, and after reset. Git
+renders only `bootstrap.recovery.backup.name=e2e-nightly-reset-current` and no
+creation-time plugins. After UID-preconditioned source deletion ArgoCD, not the
+driver, creates the new-UID/new-PVC recovery. The driver never patches an Application
+or bootstrap and applies only `/spec/plugins` as `e2e-nightly-reset`.
+
+Writers are isolated before the marker and fresh Backup, so normal WAL replay
+cannot absorb later application writes. Static Git does not invent a
+`targetImmediate` backup ID. Archiving resumes only after direct marker/realm/
+OpenFGA store-row and Chainsaw content proof, with a new server name and without
+`cnpg.io/skipEmptyWalArchiveCheck`.
+
+A pre-deletion failure restores captured plugins and releases quiesce with the
+old data intact. A post-deletion failure does not fabricate old-PVC rollback or
+initdb: ArgoCD continues the same recovery while applications remain quiesced
+and plugins remain absent. Retain the current Backup and evidence and use a
+reviewed verification/resume. A normal new nightly must not claim it can take a
+fresh backup from the deleted source. Outside reset, ordinary drift self-heals;
+only reset-owned plugin drift is deferred. An out-of-band deletion recovers
+from the last current Backup with plugins absent and scheduled backups fail
+closed until resume.
+
+### Manual proof and evidence gate (later, not executed here)
+
+After merge, owner prerequisites, GitOps convergence, and three healthy source
+instances, a reviewer may submit with a full source SHA:
+
+```sh
+argo submit --from workflowtemplate/e2e-nightly-reset -n inari-e2e \
+  -p charts-ref=<full-merged-or-candidate-source-SHA> \
+  -p confirmation=RESET-INARI-E2E --wait
+```
+
+Require a newly completed current Backup UID/backup ID after the marker;
+ArgoCD-created recovery with no initdb or creation plugins; exact
+marker/realm/OpenFGA assertions before reseed; three healthy instances; stable
+`postgresql-rw`/`-ro`/`-r` DNS; DR plus ordinary API/UI smoke; cleanup; redaction;
+timings; and semaphore evidence under `e2e/<uid>/reset/`. Verify
+`automated.selfHeal: true` throughout and a new backup server name only after
+proof. This reset does **not** claim a physical NATS restore.
+
+Only a reviewed green manual proof permits a separate schedule-enablement PR.
+A later genuinely scheduled green reset is required before the reset counts as
+a chaos-activation gate. Implementation, manual proof alone, or a green wrapper
+without every leg is never scheduled evidence.

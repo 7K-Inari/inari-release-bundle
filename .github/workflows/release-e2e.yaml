@@ -89,7 +89,7 @@ jobs:
               channel=invalid
             fi
             bundle_ref=$HEAD_SHA
-            lock_path=rc-candidate.lock.json
+            lock_path="rc-candidate.lock.json"
           fi
 
           promotion_receipt=""
@@ -110,7 +110,7 @@ jobs:
             fi
             if [ "$channel" = stable ] && [ "$promotion_complete" = false ]; then
               [ -f rc-candidate.lock.json ] || { echo "::error::promotion lock is missing"; channel=invalid; }
-              promotion_receipt=rc-promotion.lock.json
+              promotion_receipt="rc-promotion.lock.json"
             fi
           fi
           out "run=true"

@@ -87,7 +87,7 @@ Then run an ordinary `mode=smoke` workflow before further chaos. GitOps installa
 1. the fuzz-stability successor is merged, at least three consecutive scheduled nightlies are green across env-prep, Ginkgo, Playwright, and fuzz, and the latest scheduled weekly k6 run is green;
 2. `e2e-nightly-reset` is enabled and has a successful semaphore-coordinated restore proof.
 
-The reset is a suspended placeholder as of 2026-11-13, so this implementation does **not** claim a live chaos schedule. Activation preserves Saturday 02:17 UTC, the non-cancelling GitHub concurrency group, Argo semaphore, and Sunday 01:17 reset spacing. Observe the first scheduled load+chaos run green before calling activation complete. Chaos remains non-gating forever.
+The reset remains suspended pending its reviewed manual and scheduled restore proofs, so this implementation does **not** claim a live chaos schedule. Activation preserves Saturday 02:17 UTC, the non-cancelling GitHub concurrency group, Argo semaphore, and Sunday 01:17 reset spacing. Observe the first scheduled load+chaos run green before calling activation complete. Chaos remains non-gating forever.
 
 ## Static tests
 

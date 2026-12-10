@@ -124,6 +124,29 @@ jobs:
         working-directory: scripts/e2e/chaos
         run: go test ./...
 
+      - name: e2e nightly-reset driver and DR tests
+        # Fresh-backup and destructive-state guards, actual DR shell blocks
+        # with fake dependencies, ownership/RBAC policy, and evidence contract.
+        working-directory: scripts/e2e/reset
+        run: |
+          go test ./...
+          go test -race ./...
+          go vet ./...
+
+      - name: Offline Argo, GitHub Actions, and YAML validation
+        run: |
+          set -euo pipefail
+          curl -sfL -o /tmp/argo.gz https://github.com/argoproj/argo-workflows/releases/download/v4.1.6/argo-linux-amd64.gz
+          gunzip -f /tmp/argo.gz
+          chmod +x /tmp/argo
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.11
+          go install github.com/mikefarah/yq/v4@v4.44.3
+          /tmp/argo lint --offline --kinds workflowtemplates,cronworkflows gitops/e2e/argo-workflows
+          "$(go env GOPATH)/bin/actionlint" -oneline .github/workflows/*.yaml
+          for f in gitops/e2e/env-extras/*.yaml gitops/e2e/argo-workflows/*.yaml gitops/e2e/env/*.yaml scripts/e2e/chainsaw/dr/restored-content/*.yaml; do
+            "$(go env GOPATH)/bin/yq" eval '.' "$f" >/dev/null
+          done
+
       - name: chart-testing lint
         run: ct lint --config ct.yaml
 

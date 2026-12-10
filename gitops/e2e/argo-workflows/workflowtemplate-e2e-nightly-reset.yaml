@@ -1,0 +1,756 @@
+# Semaphore-coordinated CNPG reset/restore proof. This template is definition
+# only: the CronWorkflow and ScheduledBackup remain suspended. It never
+# patches an Application or Cluster bootstrap. ArgoCD self-heals the new
+# recovery-only Cluster from Git after the driver deletes the old source.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: e2e-nightly-reset
+  namespace: inari-e2e
+  labels:
+    app.kubernetes.io/part-of: inari-e2e-workflows
+spec:
+  entrypoint: main
+  serviceAccountName: e2e-nightly-reset
+  activeDeadlineSeconds: 10800
+  archiveLogs: true
+  ttlStrategy:
+    secondsAfterSuccess: 86400
+    secondsAfterFailure: 604800
+  onExit: exit-handler
+  arguments:
+    parameters:
+      - name: charts-ref
+        value: main
+      - name: confirmation
+        value: ""
+  templates:
+    - name: main
+      synchronization:
+        semaphores:
+          - configMapKeyRef:
+              name: e2e-env-lock
+              key: workflows
+      dag:
+        tasks:
+          - name: resolve-source
+            template: resolve-source
+          - name: recover
+            template: recover
+            depends: resolve-source
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+          - name: dr-restored-content
+            template: dr-restored-content
+            depends: recover
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+              artifacts:
+                - name: dr-values
+                  from: "{{tasks.recover.outputs.artifacts.dr-values}}"
+          - name: reenable
+            template: reenable
+            depends: dr-restored-content
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+              artifacts:
+                - name: state
+                  from: "{{tasks.recover.outputs.artifacts.state}}"
+          - name: seed
+            template: seed
+            depends: reenable
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+          - name: chainsaw-smoke
+            template: chainsaw-smoke
+            depends: seed
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+          - name: ginkgo-smoke
+            template: ginkgo-smoke
+            depends: seed
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+          - name: playwright-smoke
+            template: playwright-smoke
+            depends: seed
+            arguments:
+              parameters:
+                - name: source-sha
+                  value: "{{tasks.resolve-source.outputs.parameters.sha}}"
+
+    - name: resolve-source
+      activeDeadlineSeconds: 300
+      volumes:
+        - name: work
+          emptyDir: {}
+      script:
+        image: alpine/git:2.45.2
+        command: [sh]
+        env:
+          - name: REF
+            value: "{{workflow.parameters.charts-ref}}"
+        source: |
+          set -eu
+          mkdir -p /artifacts/out
+          git init -q /work
+          cd /work
+          git remote add origin https://github.com/7K-Inari/inari-release-bundle.git
+          git fetch -q --depth 1 origin "$REF"
+          git checkout -q FETCH_HEAD
+          SHA=$(git rev-parse FETCH_HEAD)
+          printf '%s' "$SHA" > /artifacts/out/sha
+          printf '{"requestedRef":"%s","resolvedSha":"%s","workflowUid":"{{workflow.uid}}"}\n' "$REF" "$SHA" > /artifacts/out/source.json
+        volumeMounts:
+          - name: work
+            mountPath: /work
+      outputs:
+        parameters:
+          - name: sha
+            valueFrom:
+              path: /artifacts/out/sha
+        artifacts:
+          - name: source-json
+            path: /artifacts/out/source.json
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/source.json
+
+    - name: recover
+      activeDeadlineSeconds: 5400
+      inputs:
+        parameters:
+          - name: source-sha
+      podSpecPatch: '{"terminationGracePeriodSeconds":300}'
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: tools
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+        - name: build-driver
+          image: golang:1.26.3-bookworm
+          command: [sh, -c]
+          args:
+            - cd /work/scripts/e2e/reset && CGO_ENABLED=0 go build -trimpath -o /tools/reset-driver .
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tools
+              mountPath: /tools
+        - name: kubectl
+          image: alpine/k8s:1.35.10
+          command: [sh, -c]
+          args: ["cp \"$(command -v kubectl)\" /tools/kubectl"]
+          volumeMounts:
+            - name: tools
+              mountPath: /tools
+      script:
+        image: alpine/k8s:1.35.10
+        command: [sh]
+        env:
+          - name: RESET_MODE
+            value: recover
+          - name: E2E_RUN_ID
+            value: "{{workflow.uid}}"
+          - name: E2E_NAMESPACE
+            value: inari-e2e
+          - name: RESET_CONFIRMATION
+            value: "{{workflow.parameters.confirmation}}"
+          - name: RESET_SOURCE_SHA
+            value: "{{inputs.parameters.source-sha}}"
+          - name: OUT_DIR
+            value: /artifacts/out
+          - name: EVIDENCE_DIR
+            value: /artifacts/evidence
+          - name: RESET_STATE_FILE
+            value: /artifacts/evidence/state.json
+          - name: KUBECTL
+            value: /tools/kubectl
+          - name: PATH
+            value: /tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        source: |
+          set -eu
+          mkdir -p /artifacts/out /artifacts/evidence
+          exec /tools/reset-driver
+        volumeMounts:
+          - name: work
+            mountPath: /work
+          - name: tools
+            mountPath: /tools
+      outputs:
+        artifacts:
+          - name: junit
+            path: /artifacts/out/junit.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/junit-recover.xml
+          - name: evidence
+            path: /artifacts/evidence
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/evidence/
+          - name: dr-values
+            path: /artifacts/evidence/dr-values.yaml
+            archive:
+              none: {}
+          - name: state
+            path: /artifacts/evidence/state.json
+            archive:
+              none: {}
+
+    - name: dr-restored-content
+      activeDeadlineSeconds: 1800
+      inputs:
+        parameters:
+          - name: source-sha
+        artifacts:
+          - name: dr-values
+            path: /inputs/dr-values.yaml
+      volumes:
+        - name: work
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      script:
+        image: alpine/k8s:1.35.10
+        command: [sh]
+        source: |
+          set -eu
+          CHAINSAW_VERSION=0.2.13
+          CHAINSAW_SHA256=6c8d4cdccacbea7100a8354893b3176d874eecfe70c930fbe0496b7967d61ca4
+          curl -sfL -o /tmp/chainsaw.tgz "https://github.com/kyverno/chainsaw/releases/download/v${CHAINSAW_VERSION}/chainsaw_linux_amd64.tar.gz"
+          echo "$CHAINSAW_SHA256  /tmp/chainsaw.tgz" | sha256sum -c -
+          tar -xzf /tmp/chainsaw.tgz -C /tmp chainsaw
+          mkdir -p /artifacts/out
+          /tmp/chainsaw test \
+            --config /work/scripts/e2e/chainsaw/.chainsaw.yaml \
+            --test-dir /work/scripts/e2e/chainsaw/dr \
+            --values /work/scripts/e2e/chainsaw/values/expected.yaml \
+            --values /inputs/dr-values.yaml \
+            --namespace inari-e2e \
+            --selector e2e.inari.io/set=dr \
+            --report-path /artifacts/out
+        volumeMounts:
+          - name: work
+            mountPath: /work
+      outputs:
+        artifacts:
+          - name: junit
+            path: /artifacts/out/junit.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/dr/junit.xml
+
+    - name: reenable
+      activeDeadlineSeconds: 600
+      inputs:
+        parameters:
+          - name: source-sha
+        artifacts:
+          - name: state
+            path: /inputs/state.json
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: tools
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+        - name: build-driver
+          image: golang:1.26.3-bookworm
+          command: [sh, -c]
+          args:
+            - cd /work/scripts/e2e/reset && CGO_ENABLED=0 go build -trimpath -o /tools/reset-driver .
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tools
+              mountPath: /tools
+        - name: kubectl
+          image: alpine/k8s:1.35.10
+          command: [sh, -c]
+          args: ["cp \"$(command -v kubectl)\" /tools/kubectl"]
+          volumeMounts:
+            - name: tools
+              mountPath: /tools
+      script:
+        image: alpine/k8s:1.35.10
+        command: [sh]
+        env:
+          - name: RESET_MODE
+            value: reenable
+          - name: E2E_RUN_ID
+            value: "{{workflow.uid}}"
+          - name: E2E_NAMESPACE
+            value: inari-e2e
+          - name: RESET_CONFIRMATION
+            value: "{{workflow.parameters.confirmation}}"
+          - name: RESET_SOURCE_SHA
+            value: "{{inputs.parameters.source-sha}}"
+          - name: OUT_DIR
+            value: /artifacts/out
+          - name: EVIDENCE_DIR
+            value: /artifacts/evidence
+          - name: RESET_STATE_FILE
+            value: /artifacts/evidence/state.json
+          - name: KUBECTL
+            value: /tools/kubectl
+          - name: PATH
+            value: /tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        source: |
+          set -eu
+          mkdir -p /artifacts/out /artifacts/evidence
+          cp /inputs/state.json /artifacts/evidence/state.json
+          exec /tools/reset-driver
+        volumeMounts:
+          - name: work
+            mountPath: /work
+          - name: tools
+            mountPath: /tools
+      outputs:
+        artifacts:
+          - name: junit
+            path: /artifacts/out/junit.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/junit-reenable.xml
+          - name: evidence
+            path: /artifacts/evidence
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/reenable/
+
+    - name: seed
+      activeDeadlineSeconds: 600
+      podSpecPatch: '{"serviceAccountName":"e2e-seed"}'
+      inputs:
+        parameters:
+          - name: source-sha
+      volumes:
+        - name: work
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      script:
+        image: golang:1.26.3-bookworm
+        command: [sh]
+        envFrom:
+          - configMapRef:
+              name: e2e-env-contract
+        env:
+          - name: E2E_RUN_ID
+            value: "{{workflow.uid}}"
+          - name: E2E_MODE
+            value: smoke
+          - name: E2E_USER
+            value: dev-admin
+          - name: E2E_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: dev-admin-password}
+          - name: E2E_OPERATOR_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: operator-password}
+          - name: E2E_EDITOR_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: editor-password}
+          - name: E2E_VIEWER_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: viewer-password}
+          - name: E2E_MEMBER_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: member-password}
+          - name: E2E_OPS_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: ops-password, optional: true}
+          - name: SEED_KC_ADMIN_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef: {name: inari-keycloak-admin, key: client-secret}
+        source: |
+          set -eu
+          cd /work/scripts/e2e/seed
+          go run .
+        volumeMounts:
+          - name: work
+            mountPath: /work
+
+    - name: chainsaw-smoke
+      activeDeadlineSeconds: 1800
+      podSpecPatch: '{"serviceAccountName":"e2e-runner"}'
+      inputs:
+        parameters:
+          - name: source-sha
+      volumes:
+        - name: work
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      script:
+        image: alpine/k8s:1.35.10
+        command: [sh]
+        source: |
+          set -eu
+          CHAINSAW_VERSION=0.2.13
+          CHAINSAW_SHA256=6c8d4cdccacbea7100a8354893b3176d874eecfe70c930fbe0496b7967d61ca4
+          curl -sfL -o /tmp/chainsaw.tgz "https://github.com/kyverno/chainsaw/releases/download/v${CHAINSAW_VERSION}/chainsaw_linux_amd64.tar.gz"
+          echo "$CHAINSAW_SHA256  /tmp/chainsaw.tgz" | sha256sum -c -
+          tar -xzf /tmp/chainsaw.tgz -C /tmp chainsaw
+          mkdir -p /artifacts/out
+          /tmp/chainsaw test \
+            --config /work/scripts/e2e/chainsaw/.chainsaw.yaml \
+            --test-dir /work/scripts/e2e/chainsaw/bootstrap \
+            --values /work/scripts/e2e/chainsaw/values/expected.yaml \
+            --namespace inari-e2e \
+            --selector e2e.inari.io/set=smoke \
+            --report-path /artifacts/out
+        volumeMounts:
+          - name: work
+            mountPath: /work
+      outputs:
+        artifacts:
+          - name: junit
+            path: /artifacts/out/junit.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/chainsaw-smoke/junit.xml
+
+    - name: ginkgo-smoke
+      activeDeadlineSeconds: 2700
+      podSpecPatch: '{"serviceAccountName":"e2e-runner"}'
+      inputs:
+        parameters:
+          - name: source-sha
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: tools
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+        - name: kubectl
+          image: alpine/k8s:1.35.10
+          command: [sh, -c]
+          args: ["cp \"$(command -v kubectl)\" /tools/kubectl"]
+          volumeMounts:
+            - name: tools
+              mountPath: /tools
+      script:
+        image: golang:1.26.3-bookworm
+        command: [sh]
+        envFrom:
+          - configMapRef:
+              name: e2e-env-contract
+        env:
+          - name: E2E_RUN_ID
+            value: "{{workflow.uid}}"
+          - name: E2E_MODE
+            value: smoke
+          - name: E2E_HA
+            value: "0"
+          - name: INCLUDE_QUARANTINED
+            value: "false"
+          - name: E2E_USER
+            value: dev-admin
+          - name: E2E_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: dev-admin-password}
+          - name: PATH
+            value: /tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        source: |
+          set -eu
+          cd /work/scripts/e2e/stack
+          mkdir -p /artifacts/out
+          go test -tags=e2e -count=1 -timeout 40m . \
+            -args "--ginkgo.label-filter=smoke" \
+                  "--ginkgo.junit-report=/artifacts/out/junit.xml"
+        volumeMounts:
+          - name: work
+            mountPath: /work
+          - name: tools
+            mountPath: /tools
+      outputs:
+        artifacts:
+          - name: junit
+            path: /artifacts/out/junit.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/ginkgo-smoke/junit.xml
+
+    - name: playwright-smoke
+      activeDeadlineSeconds: 3600
+      podSpecPatch: '{"serviceAccountName":"e2e-runner"}'
+      inputs:
+        parameters:
+          - name: source-sha
+      volumes:
+        - name: work
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: [sh, -c]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD && test "$(git rev-parse FETCH_HEAD)" = "$REF"
+          env:
+            - name: REF
+              value: "{{inputs.parameters.source-sha}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      script:
+        image: mcr.microsoft.com/playwright:v1.64.1-noble
+        command: [sh]
+        envFrom:
+          - configMapRef:
+              name: e2e-env-contract
+        env:
+          - name: E2E_RUN_ID
+            value: "{{workflow.uid}}"
+          - name: E2E_MODE
+            value: smoke
+          - name: E2E_USER
+            value: dev-admin
+          - name: E2E_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: dev-admin-password}
+          - name: E2E_OPERATOR_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: operator-password}
+          - name: E2E_EDITOR_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: editor-password}
+          - name: E2E_VIEWER_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: viewer-password}
+          - name: E2E_MEMBER_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: inari-e2e-personas, key: member-password}
+        source: |
+          set -eu
+          cd /work/scripts/e2e/ui
+          npm ci --no-audit --no-fund
+          mkdir -p /artifacts/out /artifacts/report
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE=/artifacts/out/junit.xml \
+            npx playwright test --config playwright.config.ci.ts --grep "@smoke"
+          [ -d playwright-report ] && cp -r playwright-report/. /artifacts/report/ || true
+        volumeMounts:
+          - name: work
+            mountPath: /work
+      outputs:
+        artifacts:
+          - name: junit
+            path: /artifacts/out/junit.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/playwright-smoke/junit.xml
+          - name: report
+            path: /artifacts/report
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/playwright-report/
+
+    - name: exit-handler
+      activeDeadlineSeconds: 300
+      script:
+        image: alpine/k8s:1.35.10
+        command: [sh]
+        env:
+          - name: STATUS
+            value: "{{workflow.status}}"
+          - name: SOURCE_REF
+            value: "{{workflow.parameters.charts-ref}}"
+        source: |
+          set -u
+          command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
+          mkdir -p /artifacts/out
+          kubectl -n inari-e2e get workflow "{{workflow.name}}" -o json > /artifacts/out/workflow.json 2>/dev/null || printf '{"name":"{{workflow.name}}","uid":"{{workflow.uid}}"}\n' > /artifacts/out/workflow.json
+          kubectl -n inari-e2e get configmap e2e-env-lock -o json > /artifacts/out/lock.json 2>/dev/null || printf '{"metadata":{"name":"e2e-env-lock"}}\n' > /artifacts/out/lock.json
+          jq -n --slurpfile workflow /artifacts/out/workflow.json --slurpfile lock /artifacts/out/lock.json \
+            '{workflowUid:"{{workflow.uid}}",workflowName:"{{workflow.name}}",status:"{{workflow.status}}",semaphore:{name:"e2e-env-lock",key:"workflows",limit:($lock[0].data.workflows // "unknown")},workflow:$workflow[0]}' \
+            > /artifacts/out/semaphore.json
+          {
+            echo "run_id={{workflow.uid}}"
+            echo "source_ref=$SOURCE_REF"
+            echo "status=$STATUS"
+            echo "evidence_prefix=e2e/{{workflow.uid}}/reset/"
+          } > /artifacts/out/manifest.txt
+          if [ "$STATUS" = "Succeeded" ]; then
+            echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="dr.reset" tests="1" failures="0"><testcase classname="dr.reset" name="workflow-outcome"/></testsuite>' > /artifacts/out/run-outcome.xml
+          else
+            echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="dr.reset" tests="1" failures="1"><testcase classname="dr.reset" name="workflow-outcome"><failure message="workflow ended without a green restore proof">See node-level evidence.</failure></testcase></testsuite>' > /artifacts/out/run-outcome.xml
+          fi
+      outputs:
+        artifacts:
+          - name: run-outcome
+            path: /artifacts/out/run-outcome.xml
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/run-outcome.xml
+          - name: manifest
+            path: /artifacts/out/manifest.txt
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/manifest.txt
+          - name: semaphore
+            path: /artifacts/out/semaphore.json
+            archive:
+              none: {}
+            s3:
+              bucket: argo-workflows-artifacts
+              endpoint: garage.garage.svc.cluster.local:3900
+              insecure: true
+              region: garage
+              accessKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_KEY_ID}
+              secretKeySecret: {name: argo-workflows-s3-credentials, key: ACCESS_SECRET_KEY}
+              key: e2e/{{workflow.uid}}/reset/semaphore.json
