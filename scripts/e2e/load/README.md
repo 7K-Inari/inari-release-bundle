@@ -22,6 +22,13 @@ approval flow owned by the janitor CronWorkflow. `permissions-cache` uses
 identity: dev-admin's permissions cost and response size grow with every
 retained tenant it creates, which otherwise makes the next run self-poisoning.
 
+`provisioning-outbox` accepts a fresh-create 2xx or the documented same-slug
+409 as an idempotent create outcome; every other status, including arbitrary
+5xx responses, fails the create check. Fresh and duplicate outcomes still
+require read-back within 30s. Only fresh 2xx creates add
+`tenant_visible_seconds` samples, and duplicate 409s are not reclassified in
+`http_req_failed{endpoint:tenant-create}` or hidden from its existing threshold.
+
 **kubeproxy/tunnel throughput is intentionally NOT covered** (W7 D4):
 kubeproxy is disabled on the e2e env (`kubeproxy.enabled: false`) and the
 tunnel chain stays docker-only (`scripts/e2e/kubectl/kubectl-tunnel.sh`).
@@ -77,7 +84,12 @@ sets for acceptance runs). Note `k6 inspect` needs
 three scenarios with the k6 1.7.0 image pinned by digest, dummy contract
 values, a read-only checkout, and container networking disabled; this catches
 init/options regressions without executing scenario functions or contacting
-an environment.
+an environment. Run the focused non-network create-contract test from the
+repository root:
+
+```sh
+node --test scripts/e2e/load/provisioning-outbox.test.mjs
+```
 
 **Do not run provisioning-outbox locally against the shared env without a
 reason** — it creates real tenant orgs (janitor-reaped after the retention
