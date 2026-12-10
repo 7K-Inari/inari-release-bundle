@@ -66,7 +66,9 @@ test("tenant-create and visibility metric wiring remains unchanged", () => {
 });
 
 test("duplicate and fresh creates still require the existing read-back proof", () => {
+  assert.ok(source.includes("let visible = false;"));
   assert.ok(source.includes("const deadline = start + 30000;"));
+  assert.ok(source.includes("if (res.status === 200) {"));
   assert.ok(source.includes("headers: { Authorization: `Bearer ${freshToken()}` }"));
   assert.ok(source.includes("responseCallback: http.expectedStatuses({ min: 200, max: 399 }, 404)"));
   assert.ok(source.includes("check(visible, { 'tenant visible within 30s': (v) => v });"));
