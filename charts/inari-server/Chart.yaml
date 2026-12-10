@@ -5,7 +5,7 @@ description: >-
   catalog, resources inventory.
 type: application
 version: 0.3.0-rc.1 # x-release-please-version
-appVersion: 4.1.4
+appVersion: 4.1.5
 maintainers:
   - name: 7K-Inari
     url: https://github.com/7K-Inari
@@ -34,4 +34,4 @@ dependencies:
 
 annotations:
   inari.io/release-channel: "rc"
-  inari.io/candidate-lock-hash: "sha256:ce7ef95a7bed50758c7863ffcf9d396a8dd4666fcb29686180e0bafd7a9e7214"
+  inari.io/candidate-lock-hash: "sha256:2d5370017c06c8310242b91f9bae774410e3af32280fde793030a508f8c467c7"
