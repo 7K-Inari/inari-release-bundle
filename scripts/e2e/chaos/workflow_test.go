@@ -114,7 +114,7 @@ func chaosRole(t *testing.T, rbac, name string) string {
 
 func TestChaosCNPGClusterReadIsRoleScopedAndReadOnly(t *testing.T) {
 	rbac := repoFile(t, "gitops", "e2e", "argo-workflows", "chaos-rbac.yaml")
-	const apiGroup = `apiGroups: ["postgresql.cnpg.io"]`
+	const apiGroup = "postgresql.cnpg.io"
 	const readRule = `apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "watch"]`
