@@ -61,11 +61,11 @@ export default function () {
       tags: { endpoint: 'tenant-create' },
     },
   );
-  // Duplicate slugs are a 500 today (inari-server backlog: 500 vs 409); a
-  // rerun of the same run-id must stay idempotent (upgrade-fixture precedent).
+  // Duplicate slugs return the documented 409; a rerun of the same run-id
+  // must stay idempotent (upgrade-fixture precedent).
   const created = create.status >= 200 && create.status < 300;
   check(create, {
-    'create: 2xx or duplicate-slug 500': (r) => (r.status >= 200 && r.status < 300) || r.status === 500,
+    'create: 2xx or duplicate-slug 409': (r) => (r.status >= 200 && r.status < 300) || r.status === 409,
   });
 
   const deadline = start + 30000;

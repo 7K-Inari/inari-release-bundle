@@ -76,7 +76,8 @@ jobs:
             scripts/e2e/ui/helpers/env.test.ts \
             scripts/e2e/ui/helpers/git.test.ts \
             scripts/e2e/ui/quarantine-issues.test.mjs \
-            scripts/e2e/chaos/reporter.test.mjs
+            scripts/e2e/chaos/reporter.test.mjs \
+            scripts/e2e/load/provisioning-outbox.test.mjs
 
       - name: k6 load scenario inspection
         # Static init/options validation only: inspect never invokes a scenario's
