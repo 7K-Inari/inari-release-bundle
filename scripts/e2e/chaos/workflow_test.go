@@ -82,9 +82,77 @@ func TestNoReleaseOrNightlyChaosSelector(t *testing.T) {
 
 func TestChaosRBACIsNamespacedAndSecretless(t *testing.T) {
 	rbac := repoFile(t, "gitops", "e2e", "argo-workflows", "chaos-rbac.yaml")
-	for _, forbidden := range []string{"kind: ClusterRole", "kind: ClusterRoleBinding", `resources: ["secrets"]`, `resources: ["nodes"]`, `resources: ["namespaces"]`, `resources: ["customresourcedefinitions"]`} {
+	for _, forbidden := range []string{
+		"kind: ClusterRole",
+		"kind: ClusterRoleBinding",
+		`resources: ["secrets"]`,
+		`resources: ["nodes"]`,
+		`resources: ["namespaces"]`,
+		`resources: ["customresourcedefinitions"]`,
+		"inari-system",
+	} {
 		if strings.Contains(rbac, forbidden) {
 			t.Fatalf("forbidden RBAC %q", forbidden)
+		}
+	}
+}
+
+func chaosRole(t *testing.T, rbac, name string) string {
+	t.Helper()
+	var roles []string
+	for _, document := range strings.Split(rbac, "\n---\n") {
+		if strings.Contains(document, "\nkind: Role\n") &&
+			strings.Contains(document, "metadata:\n  name: "+name+"\n  namespace: inari-e2e\n") {
+			roles = append(roles, document)
+		}
+	}
+	if len(roles) != 1 {
+		t.Fatalf("expected exactly one namespaced Role %q, got %d", name, len(roles))
+	}
+	return roles[0]
+}
+
+func TestChaosCNPGClusterReadIsRoleScopedAndReadOnly(t *testing.T) {
+	rbac := repoFile(t, "gitops", "e2e", "argo-workflows", "chaos-rbac.yaml")
+	const apiGroup = "postgresql.cnpg.io"
+	const readRule = `apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "watch"]`
+
+	if got := strings.Count(rbac, apiGroup); got != 2 {
+		t.Errorf("chaos RBAC must contain exactly the distinct driver and runner CNPG rules; got %d API group occurrences", got)
+	}
+	if strings.Contains(rbac, "clusters.postgresql.cnpg.io/postgresql") {
+		t.Error("CNPG API group and resource must remain separate RBAC fields")
+	}
+	for _, name := range []string{"e2e-chaos-driver", "e2e-chaos-runner"} {
+		t.Run(name, func(t *testing.T) {
+			role := chaosRole(t, rbac, name)
+			if got := strings.Count(role, apiGroup); got != 1 {
+				t.Errorf("Role %s must contain exactly one CNPG API group rule, got %d", name, got)
+			}
+			if !strings.Contains(role, readRule) {
+				t.Errorf("Role %s lacks the exact read-only CNPG clusters rule", name)
+			}
+		})
+	}
+}
+
+func TestCNPGNativeProbeUsesRunnerIdentity(t *testing.T) {
+	engine := repoFile(t, "scripts", "e2e", "chaos", "manifests", "engines", "cnpg-primary-delete.yaml")
+	const probe = `          - name: cnpg-cluster-present-eot
+            type: k8sProbe
+            mode: EOT
+            k8sProbe/inputs:
+              group: postgresql.cnpg.io
+              version: v1
+              resource: clusters
+              namespace: inari-e2e
+              resourceNames: postgresql
+              operation: present`
+	for _, want := range []string{"chaosServiceAccount: e2e-chaos-runner", probe} {
+		if !strings.Contains(engine, want) {
+			t.Errorf("CNPG engine does not preserve the native runner probe contract %q:\n%s", want, engine)
 		}
 	}
 }
