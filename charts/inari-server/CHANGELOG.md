@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0-rc.2](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.3.0-rc.1...inari-server-v0.3.0-rc.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **inari-server:** refresh stable release v4.1.5 ([c2ee904](https://github.com/7K-Inari/inari-release-bundle/commit/c2ee904554b01cab8a4e2c1833f63f585960c4dc))
+
 ## [0.3.0-rc.1](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.2.0...inari-server-v0.3.0-rc.1) (2026-12-09)
 
 

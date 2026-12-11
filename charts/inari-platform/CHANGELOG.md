@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0-rc.2](https://github.com/7K-Inari/inari-release-bundle/compare/inari-platform-v0.6.0-rc.1...inari-platform-v0.6.0-rc.2) (2026-12-11)
+
+
+### Features
+
+* **e2e:** add CNPG backup and recovery configuration ([2847718](https://github.com/7K-Inari/inari-release-bundle/commit/2847718986c7816f4b3be8ceba7cbe9b0122891c))
+* **e2e:** nightly-reset CNPG backup/recovery config and suspended reset orchestration ([beaf81d](https://github.com/7K-Inari/inari-release-bundle/commit/beaf81da83ccd0bab2db765215ef02d0cbdd57d2))
+
+
+### Bug Fixes
+
+* **inari-server:** refresh stable release v4.1.5 ([c2ee904](https://github.com/7K-Inari/inari-release-bundle/commit/c2ee904554b01cab8a4e2c1833f63f585960c4dc))
+
 ## [0.6.0-rc.1](https://github.com/7K-Inari/inari-release-bundle/compare/inari-platform-v0.5.0...inari-platform-v0.6.0-rc.1) (2026-12-09)
 
 
