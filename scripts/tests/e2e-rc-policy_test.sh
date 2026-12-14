@@ -87,6 +87,7 @@ check "tunnel requires explicit source-build opt-in" grep -q 'ALLOW_SOURCE_BUILD
 check "server env has immutable chart bootstrap" grep -q 'targetRevision: inari-server-v' gitops/e2e/env/inari-server.yaml
 check "server env uses reachable OpenBao DNS" openbao_server gitops/e2e/env/inari-server.yaml
 check "Argo env-prep uses reachable OpenBao DNS" openbao_server gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "server env pins stable semantic version and digest" grep -Eq 'tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"' gitops/e2e/env/inari-server.yaml
 check "server env has no edge bootstrap image" not_in 'tag: edge' gitops/e2e/env/inari-server.yaml
 check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
 
