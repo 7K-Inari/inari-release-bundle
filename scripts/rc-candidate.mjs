@@ -736,7 +736,7 @@ export function normalizeChartLock(text) {
   return lines.join("\n");
 }
 
-function makeIo(bundleRoot) {
+export function makeIo(bundleRoot, { onPackage } = {}) {
   const run = async (command, args, options = {}) => {
     const { stdout } = await execFile(command, args, { maxBuffer: 16 * 1024 * 1024, ...options });
     return stdout.trim();
@@ -796,7 +796,11 @@ function makeIo(bundleRoot) {
         stream.on("error", reject);
         stream.on("end", resolveHash);
       });
-      return `sha256:${hash.digest("hex")}`;
+      const digest = `sha256:${hash.digest("hex")}`;
+      if (onPackage) {
+        await onPackage({ ref, path, normalize, packagePath: join(packages, files[0]), digest });
+      }
+      return digest;
     } finally {
       await removeTempTree(directory);
     }
