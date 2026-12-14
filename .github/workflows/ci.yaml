@@ -65,6 +65,21 @@ jobs:
           scripts/tests/release-please-prerelease_test.sh
           node --test scripts/tests/rc-candidate.test.mjs
 
+      - name: Dependency-bearing candidate digest regression
+        id: rc-digest-regression
+        env:
+          RC_DIGEST_SOURCE_BASE: ${{ github.event.pull_request.head.sha }}
+          RC_DIGEST_EVIDENCE_DIR: ${{ runner.temp }}/rc-digest-regression-evidence
+        run: node --test scripts/tests/rc-candidate-helm.test.mjs
+
+      - name: Upload dependency digest regression evidence
+        if: always() && steps.rc-digest-regression.outcome != '' && steps.rc-digest-regression.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rc-digest-regression-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-digest-regression-evidence
+          if-no-files-found: error
+
       - name: e2e helper unit tests
         # The .mjs/.ts decision-logic tests for the e2e harness (env contract,
         # git probe, flake reporter, quarantine automation, poll contract) —

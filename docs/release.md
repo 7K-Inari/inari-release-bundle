@@ -143,6 +143,16 @@ For run `<run-id>` attempt `<attempt>`, download:
 
 The candidate records stable release URLs, source tags/full SHAs, all component and console-contract digests, exact bundle source, chart package or published OCI digests, and normalized `contentDigest` values. Candidate IDs exclude run-attempt coordinates, so an unchanged same-head retry retains its ID.
 
+Before hashing a candidate package, the resolver canonicalizes only the **outer tar member order** for packages containing expanded chart dependencies and fixes the gzip wrapper's nonfunctional timestamp/OS fields. Dependency-free packages remain byte-for-byte untouched. Entry bytes and relevant tar metadata (including modes, ownership, and timestamps), parent content, and dependency content/version/repository declarations remain hashed; unsafe, duplicate, traversal, and special entries fail closed before replacement. This removes Helm's nondeterministic dependency-member iteration without changing schema-v2 lock semantics or hiding functional changes.
+
+The real local multi-dependency regression runs in CI under Helm v4.3.1 and needs no chart-repository network access:
+
+```sh
+node --test scripts/tests/rc-candidate-helm.test.mjs
+```
+
+It covers independent clean checkouts, raw and normalized packages, candidate identity, functional parent/dependency changes, unchanged nondependency controls, archive adversaries, and concurrent/failure cleanup. CI uploads its clearly test-only `rc-digest-regression-evidence-*` bundle on success or failure; this is not an RC candidate/result artifact.
+
 ```sh
 gh run download <run-id> --repo 7K-Inari/inari-release-bundle \
   --name rc-candidate-<run-id>-<attempt>

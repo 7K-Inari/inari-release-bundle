@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { execFile as execFileCallback } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 const execFile = promisify(execFileCallback);
 const STABLE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
@@ -736,7 +737,157 @@ export function normalizeChartLock(text) {
   return lines.join("\n");
 }
 
-function makeIo(bundleRoot) {
+function archiveString(bytes) {
+  const end = bytes.indexOf(0);
+  return bytes.subarray(0, end < 0 ? bytes.length : end).toString("utf8");
+}
+
+function archiveNumber(bytes) {
+  if (bytes.length > 0 && bytes[0] & 0x80) {
+    let value = BigInt(bytes[0] & 0x7f);
+    for (const byte of bytes.subarray(1)) value = value * 256n + BigInt(byte);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("chart archive numeric field exceeds safe integer range");
+    return Number(value);
+  }
+  const text = archiveString(bytes).trim();
+  return text ? Number.parseInt(text, 8) : 0;
+}
+
+function archivePax(body) {
+  const result = Object.create(null);
+  let offset = 0;
+  while (offset < body.length) {
+    const space = body.indexOf(0x20, offset);
+    if (space < 0) throw new Error("malformed chart archive PAX record length");
+    const length = Number(body.subarray(offset, space).toString("ascii"));
+    if (!Number.isInteger(length) || length <= 0 || offset + length > body.length) {
+      throw new Error("invalid chart archive PAX record length");
+    }
+    const record = body.subarray(space + 1, offset + length).toString("utf8");
+    if (!record.endsWith("\n")) throw new Error("malformed chart archive PAX record terminator");
+    const entry = record.slice(0, -1);
+    const equals = entry.indexOf("=");
+    if (equals <= 0) throw new Error("malformed chart archive PAX key/value");
+    const key = entry.slice(0, equals);
+    if (Object.hasOwn(result, key)) throw new Error(`duplicate chart archive PAX key ${JSON.stringify(key)}`);
+    result[key] = entry.slice(equals + 1);
+    offset += length;
+  }
+  return result;
+}
+
+function archivePath(path) {
+  if (!path || path.includes("\0") || path.includes("\\") || path.startsWith("/") || /^[A-Za-z]:/.test(path)) {
+    throw new Error(`unsafe chart archive path ${JSON.stringify(path)}`);
+  }
+  if (path.split("/").includes("..")) throw new Error(`chart archive path traversal ${JSON.stringify(path)}`);
+  const normalized = posix.normalize(path).replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!normalized || normalized === "." || normalized.startsWith("../")) {
+    throw new Error(`unsafe normalized chart archive path ${JSON.stringify(path)}`);
+  }
+  return normalized;
+}
+
+function chartTarEntries(tarBytes) {
+  if (tarBytes.length < 1024 || tarBytes.length % 512 !== 0) throw new Error("truncated chart archive");
+  const entries = [];
+  const paths = new Map();
+  let offset = 0;
+  let localPax = {};
+  let longName = null;
+  let pendingRaw = [];
+  let foundEnd = false;
+  while (offset + 512 <= tarBytes.length) {
+    const headerStart = offset;
+    const header = tarBytes.subarray(offset, offset + 512);
+    offset += 512;
+    if (header.every((value) => value === 0)) {
+      if (pendingRaw.length > 0 || longName !== null || Object.keys(localPax).length > 0) {
+        throw new Error("unterminated chart archive metadata entry");
+      }
+      if (!tarBytes.subarray(offset).every((value) => value === 0)) throw new Error("nonzero chart archive trailing data");
+      foundEnd = true;
+      break;
+    }
+    const storedChecksum = archiveNumber(header.subarray(148, 156));
+    let checksum = 0;
+    for (let index = 0; index < header.length; index += 1) checksum += index >= 148 && index < 156 ? 0x20 : header[index];
+    if (checksum !== storedChecksum) throw new Error("chart archive checksum mismatch");
+    const headerSize = archiveNumber(header.subarray(124, 136));
+    const type = String.fromCharCode(header[156] || 0x30);
+    const effectiveSize = !["x", "g", "L", "K"].includes(type) && localPax.size !== undefined
+      ? Number(localPax.size)
+      : headerSize;
+    if (!Number.isSafeInteger(effectiveSize) || effectiveSize < 0 || offset + effectiveSize > tarBytes.length) {
+      throw new Error("truncated or invalid chart archive payload");
+    }
+    const body = tarBytes.subarray(offset, offset + effectiveSize);
+    offset += Math.ceil(effectiveSize / 512) * 512;
+    if (offset > tarBytes.length) throw new Error("truncated chart archive padding");
+    pendingRaw.push(tarBytes.subarray(headerStart, offset));
+    if (type === "g") throw new Error("global chart archive PAX headers are not supported");
+    if (type === "x") {
+      if (Object.keys(localPax).length > 0) throw new Error("duplicate chart archive PAX headers");
+      localPax = archivePax(body);
+      continue;
+    }
+    if (type === "L") {
+      if (longName !== null) throw new Error("duplicate chart archive long-name headers");
+      longName = body.toString("utf8").replace(/\0.*$/s, "").replace(/\n$/, "");
+      continue;
+    }
+    if (type === "K") continue;
+    if (type !== "0" && type !== "5") throw new Error(`unsupported chart archive entry type ${type}`);
+    if (type === "5" && effectiveSize !== 0) throw new Error("chart archive directory has a payload");
+    const headerName = archiveString(header.subarray(0, 100));
+    const prefix = archiveString(header.subarray(345, 500));
+    const headerPath = prefix ? `${prefix}/${headerName}` : headerName;
+    if (localPax.path && longName && localPax.path !== longName) {
+      throw new Error("conflicting chart archive PAX and GNU paths");
+    }
+    const path = archivePath(localPax.path || longName || headerPath);
+    if (paths.has(path)) throw new Error(`duplicate chart archive path ${path}`);
+    paths.set(path, type);
+    entries.push({ path, type, raw: Buffer.concat(pendingRaw) });
+    pendingRaw = [];
+    localPax = {};
+    longName = null;
+  }
+  if (!foundEnd) throw new Error("chart archive has no end marker");
+  for (const entry of entries) {
+    let ancestor = entry.path;
+    while (ancestor.includes("/")) {
+      ancestor = ancestor.slice(0, ancestor.lastIndexOf("/"));
+      if (paths.get(ancestor) === "0") throw new Error(`chart archive file/directory collision at ${ancestor}`);
+    }
+  }
+  return entries;
+}
+
+export async function canonicalizeChartPackage(packagePath) {
+  // Keep each original tar record intact: only dependency member sequence and
+  // the gzip wrapper are nonfunctional. Dependency-free Helm bytes are untouched.
+  const original = await readFile(packagePath);
+  const entries = chartTarEntries(gunzipSync(original));
+  const hasDependencies = entries.some((entry) => /(?:^|\/)charts\/[^/]+(?:\/|$)/.test(entry.path));
+  if (!hasDependencies) return { hasDependencies: false, changed: false };
+  const ordered = [...entries].sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  const tarBytes = Buffer.concat([...ordered.map((entry) => entry.raw), Buffer.alloc(1024)]);
+  const canonical = gzipSync(tarBytes, { level: 9 });
+  canonical.writeUInt32LE(0, 4);
+  canonical[9] = 255;
+  if (original.equals(canonical)) return { hasDependencies: true, changed: false };
+  const temporary = `${packagePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, canonical, { flag: "wx" });
+    await rename(temporary, packagePath);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  return { hasDependencies: true, changed: true };
+}
+
+export function makeIo(bundleRoot, { onPackage } = {}) {
   const run = async (command, args, options = {}) => {
     const { stdout } = await execFile(command, args, { maxBuffer: 16 * 1024 * 1024, ...options });
     return stdout.trim();
@@ -789,14 +940,20 @@ function makeIo(bundleRoot) {
       await run("helm", ["package", chartDirectory, "--destination", packages]);
       const files = await readdir(packages);
       if (files.length !== 1 || !files[0].endsWith(".tgz")) throw new Error(`unexpected Helm package output for ${path}`);
+      const packagePath = join(packages, files[0]);
+      await canonicalizeChartPackage(packagePath);
       const hash = createHash("sha256");
       await new Promise((resolveHash, reject) => {
-        const stream = createReadStream(join(packages, files[0]));
+        const stream = createReadStream(packagePath);
         stream.on("data", (chunk) => hash.update(chunk));
         stream.on("error", reject);
         stream.on("end", resolveHash);
       });
-      return `sha256:${hash.digest("hex")}`;
+      const digest = `sha256:${hash.digest("hex")}`;
+      if (onPackage) {
+        await onPackage({ ref, path, normalize, packagePath, digest });
+      }
+      return digest;
     } finally {
       await removeTempTree(directory);
     }
