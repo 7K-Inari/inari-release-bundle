@@ -45,9 +45,23 @@ jobs:
       # PR-only mode: maintains the Release PR (Chart.yaml bumps via
       # x-release-please-version annotations + per-chart CHANGELOGs).
       # Tags/Releases are created by release.yaml when the PR is merged.
+      - name: Generate GitHub App installation token
+        id: app-token
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: 7K-Inari
+          repositories: inari-release-bundle
+          permission-metadata: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          skip-token-revoke: false
+      # The App token ensures generated Release PR updates trigger release-e2e.yaml.
       - if: steps.gate.outputs.skip != 'true'
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         with:
-          # Ensure generated Release PR updates trigger release-e2e.yaml.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
           skip-github-release: true

@@ -51,7 +51,8 @@ jobs:
         with:
           # Detection already runs on push and creates no PR that needs a
           # follow-up event. The Actions token has the label/comment permissions
-          # above; release-please.yml retains the PAT for Release PR updates.
+          # above; release-please.yml uses a repository-scoped GitHub App
+          # installation token for Release PR updates.
           token: ${{ secrets.GITHUB_TOKEN }}
           # Detect merged Release PRs + create tags/Releases only; PR
           # maintenance lives in release-please.yml (skip-github-release).

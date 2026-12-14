@@ -22,7 +22,9 @@ Every bundle E2E candidate contains exact **stable** server, agent, and console 
 
 ## Prerequisites
 
-1. Configure `RELEASE_PLEASE_TOKEN` in this bundle repository so generated Release PR `opened` and `synchronize` events trigger checks. `GITHUB_TOKEN`-created events are not valid proof.
+1. Configure the existing GitHub App installation for `7K-Inari/inari-release-bundle` with metadata read, contents read/write, pull-requests read/write, and issues read/write. Set Actions variable `RELEASE_PLEASE_APP_ID` to its App ID and secret `RELEASE_PLEASE_APP_PRIVATE_KEY` to its private key; never print either value.
+   `release-please.yml` and `chart-sync.yml` create same-job tokens scoped explicitly to that repository. Release-please tokens request contents/PR/issues writes, while chart-sync tokens request only contents write; both also request metadata read, expire after one hour, and are revoked at job end. There is no `GITHUB_TOKEN` fallback.
+   App-authored Release PR `opened`/`synchronize` events and chart-sync pushes must trigger their existing downstream workflows. The chart-sync push remains subject to repository rulesets. Static tests do not prove this event flow; live validation requires separate owner approval. Retiring any previous PAT is a separate owner decision.
 2. Configure `ARGO_TOKEN` here as the **full** `Bearer …` value for the namespace-scoped `e2e-submitter` ServiceAccount.
 3. Apply the Argo WorkflowTemplate/RBAC changes before opening the first bundle RC PR.
 4. For local lock creation, install `gh`, `git`, Helm, ORAS, `jq`, and yq v4. Authenticate with `gh auth login` and, if registry policy requires it, `oras login ghcr.io`.
@@ -96,7 +98,7 @@ After an ordinary server or UI stable publisher finishes, its existing exact `ap
 2. reads the other current pins and resolves the complete schema-v2 lock;
 3. updates all four chart lock-hash annotations;
 4. creates one `fix(...)` commit on main containing every changed pin, lock, and annotation;
-5. pushes with `RELEASE_PLEASE_TOKEN`, causing release-please to synchronize the RC Release PR and trigger fresh E2E.
+5. pushes with its repository-scoped GitHub App installation token, causing release-please to synchronize the RC Release PR and trigger fresh E2E.
 
 The workflow is serialized and records its base main SHA. If main moves before push, it aborts without pushing; rerun against the newest main. Any missing/non-stable release, artifact, digest, contract, or chart validation failure likewise produces no push. In stable mode, chart sync retains its existing pin-only behavior and does not create an RC lock.
 
@@ -183,7 +185,7 @@ Do not follow newer artifacts midway through a rerun. The PR head, lock, source 
 | Signature/SBOM/provenance failure | Repair the stable artifact publisher; do not disable verification |
 | Harbor scan or integration/E2E failure | Select a fixed stable component or fix the owning component/bundle through its normal process |
 | Superseded or stale result | Review only the newest PR-head candidate/result |
-| Token/RBAC failure | Validate `RELEASE_PLEASE_TOKEN` event flow and `ARGO_TOKEN` submit/status/stop permissions |
+| Token/RBAC failure | Check the presence of `RELEASE_PLEASE_APP_ID` and `RELEASE_PLEASE_APP_PRIVATE_KEY` without logging their values, the existing App installation's repository scope and permissions, and `ARGO_TOKEN` submit/status/stop permissions; never add an Actions-token fallback |
 | Inactive schedule | This is an intentional skip; activate an RC window before expecting scheduled RC selection |
 | Expired green-run artifacts | Rerun the still-current head or create a fresh RC; S3 links alone cannot authorize promotion |
 
