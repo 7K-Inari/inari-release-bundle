@@ -148,10 +148,15 @@ choice.
 5. **Harbor scan-gate robot** (release gate only — runs without it fail loud
    at the scan leg): see §Harbor scan gate → Prerequisites (robot account +
    Vault `inari-e2e/harbor-robot` + scan-on-push + daily re-scan).
-6. **GitHub credentials** — configure `RELEASE_PLEASE_TOKEN` so generated
-   Release PR updates trigger checks and `ARGO_TOKEN` as the full Bearer header
-   for the namespace-scoped `e2e-submitter` identity. No external evidence
-   service credentials are required.
+6. **GitHub credentials** — use the existing GitHub App installation scoped to
+   this repository with metadata read, contents read/write, pull-requests
+   read/write, and issues read/write. Configure Actions variable
+   `RELEASE_PLEASE_APP_ID` and secret `RELEASE_PLEASE_APP_PRIVATE_KEY`; the
+   release workflows create same-job, repository-scoped installation tokens so
+   Release PR updates trigger checks without an Actions-token fallback. Also
+   configure `ARGO_TOKEN` as the full Bearer header for the namespace-scoped
+   `e2e-submitter` identity. No external evidence service credentials are
+   required.
 7. **HA template fixture** — the public, immutable GHCR packages
    `e2e-templates/go-service` and `e2e-templates/index` back the real HA
    scaffold-recovery probe. They are unsigned development-only fixtures, not

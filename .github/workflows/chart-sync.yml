@@ -7,8 +7,8 @@ name: chart-sync
 # every chart lock-hash annotation advance in one commit. Release-please owns
 # all chart versions and generates the next immutable RC revision.
 #
-# Uses RELEASE_PLEASE_TOKEN: a GITHUB_TOKEN push would not re-trigger
-# release-please.yml or the generated Release PR checks.
+# Uses a repository-scoped GitHub App installation token: a GITHUB_TOKEN push
+# would not re-trigger release-please.yml or the generated Release PR checks.
 on:
   repository_dispatch:
     types: [appversion-bump]
@@ -38,10 +38,21 @@ jobs:
   bump:
     runs-on: ubuntu-latest
     steps:
+      - name: Generate GitHub App installation token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: 7K-Inari
+          repositories: inari-release-bundle
+          permission-metadata: read
+          permission-contents: write
+          skip-token-revoke: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Record main base
         id: base

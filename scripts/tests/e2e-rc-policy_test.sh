@@ -42,6 +42,72 @@ agent_args_reset() {
   grep -Fq '"args":["--health-probe-bind-address=:8081","--metrics-bind-address=:8080"]' "$1" &&
     grep -Fq -- '--type=strategic' "$1"
 }
+app_token_block() {
+  awk '
+    /^      - name: Generate GitHub App installation token$/ { found = 1 }
+    found && printed && /^      - / { exit }
+    found { print; printed = 1 }
+  ' "$1"
+}
+common_app_token_policy() {
+  local block
+  block="$(app_token_block "$1")"
+  [ -n "$block" ] &&
+    grep -Fq 'id: app-token' <<< "$block" &&
+    grep -Fq 'uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0' <<< "$block" &&
+    grep -Fq 'app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}' <<< "$block" &&
+    grep -Fq 'private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}' <<< "$block" &&
+    grep -Fq 'owner: 7K-Inari' <<< "$block" &&
+    grep -Fq 'repositories: inari-release-bundle' <<< "$block" &&
+    grep -Fq 'skip-token-revoke: false' <<< "$block"
+}
+release_pr_app_token_permissions() {
+  local block
+  block="$(app_token_block "$1")"
+  common_app_token_policy "$1" &&
+    grep -Fq 'permission-metadata: read' <<< "$block" &&
+    grep -Fq 'permission-contents: write' <<< "$block" &&
+    grep -Fq 'permission-pull-requests: write' <<< "$block" &&
+    grep -Fq 'permission-issues: write' <<< "$block" &&
+    [ "$(grep -c '^          permission-' <<< "$block" || true)" -eq 4 ]
+}
+chart_sync_app_token_permissions() {
+  local block
+  block="$(app_token_block "$1")"
+  common_app_token_policy "$1" &&
+    grep -Fq 'permission-metadata: read' <<< "$block" &&
+    grep -Fq 'permission-contents: write' <<< "$block" &&
+    [ "$(grep -c '^          permission-' <<< "$block" || true)" -eq 2 ]
+}
+release_pr_app_token_order() {
+  local file=.github/workflows/release-please.yml
+  local gate token rp steps
+  gate="$(grep -nF 'name: Skip on release merges' "$file" | cut -d: -f1)"
+  token="$(grep -nF 'name: Generate GitHub App installation token' "$file" | cut -d: -f1)"
+  rp="$(grep -nF 'uses: googleapis/release-please-action@' "$file" | cut -d: -f1)"
+  [ -n "$gate" ] && [ -n "$token" ] && [ -n "$rp" ] &&
+    [ "$gate" -lt "$token" ] && [ "$token" -lt "$rp" ] || return 1
+  steps="$(sed -n "${token},${rp}p" "$file" | grep -c '^      - ' || true)"
+  [ "$steps" -eq 2 ] &&
+    [ "$(grep -Fc "if: steps.gate.outputs.skip != 'true'" "$file" || true)" -eq 2 ]
+}
+chart_sync_app_token_order() {
+  local file=.github/workflows/chart-sync.yml
+  local first token checkout steps
+  first="$(awk '/^      - / { print NR; exit }' "$file")"
+  token="$(grep -nF 'name: Generate GitHub App installation token' "$file" | cut -d: -f1)"
+  checkout="$(grep -nF 'uses: actions/checkout@' "$file" | cut -d: -f1)"
+  [ -n "$first" ] && [ -n "$token" ] && [ -n "$checkout" ] &&
+    [ "$first" -eq "$token" ] && [ "$token" -lt "$checkout" ] || return 1
+  steps="$(sed -n "${token},${checkout}p" "$file" | grep -c '^      - ' || true)"
+  [ "$steps" -eq 2 ] && grep -Fq 'ref: main' "$file"
+}
+release_pr_initial_checkout_unchanged() {
+  local before_gate
+  before_gate="$(sed -n '1,/name: Skip on release merges/p' .github/workflows/release-please.yml)"
+  grep -Fq 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7' <<< "$before_gate" &&
+    ! grep -Eq 'token:|app-token|RELEASE_PLEASE_TOKEN' <<< "$before_gate"
+}
 
 check "shared candidate workflow exists" test -f .github/workflows/e2e-candidate.yaml
 check "release gate uses shared candidate workflow" grep -q 'e2e-candidate.yaml' .github/workflows/release-e2e.yaml
@@ -150,7 +216,22 @@ check "agent installs the local digest-verified chart package" grep -q 'helm upg
 check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
 check "merged release detection uses the Actions token for label mutations" grep -Fq 'token: ${{ secrets.GITHUB_TOKEN }}' .github/workflows/release.yaml
-check "Release PR maintenance retains the event-capable token" grep -Fq 'token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}' .github/workflows/release-please.yml
+check "release-pr App token has pinned inputs and exact permissions" release_pr_app_token_permissions .github/workflows/release-please.yml
+check "chart-sync App token has pinned inputs and exact permissions" chart_sync_app_token_permissions .github/workflows/chart-sync.yml
+check "release-pr App token immediately precedes guarded release-please" release_pr_app_token_order
+check "chart-sync App token is first and immediately precedes main checkout" chart_sync_app_token_order
+check "release-pr initial checkout remains independent of the App token" release_pr_initial_checkout_unchanged
+check "Release PR maintenance uses only the generated App token" grep -Fq 'token: ${{ steps.app-token.outputs.token }}' .github/workflows/release-please.yml
+check "chart-sync checkout uses only the generated App token" grep -Fq 'token: ${{ steps.app-token.outputs.token }}' .github/workflows/chart-sync.yml
+check "Release PR maintenance has no PAT or Actions-token fallback" not_in 'RELEASE_PLEASE_TOKEN|\|\|[[:space:]]*secrets\.GITHUB_TOKEN' .github/workflows/release-please.yml
+check "chart-sync has no PAT or Actions-token fallback" not_in 'RELEASE_PLEASE_TOKEN|\|\|[[:space:]]*secrets\.GITHUB_TOKEN' .github/workflows/chart-sync.yml
+check "release-please remains proposal-only" grep -Fq 'skip-github-release: true' .github/workflows/release-please.yml
+check "merged release detection remains release-only" grep -Fq 'skip-github-pull-request: true' .github/workflows/release.yaml
+check "chart-sync lock refresh keeps the Actions token" grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' .github/workflows/chart-sync.yml
+check "chart publication keeps the Actions token" grep -Fq 'echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login' .github/workflows/release.yaml
+check "release workflow has no App token generation" not_in 'create-github-app-token|app-token\.outputs\.token' .github/workflows/release.yaml
+check "release documentation has no retired PAT prerequisite" not_in 'RELEASE_PLEASE_TOKEN' docs/release.md
+check "E2E operator documentation has no retired PAT prerequisite" not_in 'RELEASE_PLEASE_TOKEN' gitops/e2e/README.md
 check "candidate result waits for the optional tunnel leg" grep -q 'needs: \[channel-state, resolve, server-integration, submit, kubectl-tunnel\]' .github/workflows/e2e-candidate.yaml
 check "candidate result includes the tunnel outcome" grep -q 'tunnel=\$TUNNEL_RESULT' .github/workflows/e2e-candidate.yaml
 check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\{\{workflow\.parameters\.upgrade-from-(server|console)-ref\}\}"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
