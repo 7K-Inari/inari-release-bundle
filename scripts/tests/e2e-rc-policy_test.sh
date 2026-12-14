@@ -15,6 +15,22 @@ check() {
   fi
 }
 not_in() { ! grep -Eq "$1" "$2"; }
+server_image_pin() {
+  grep -Eq '^            tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"[[:space:]]*$' "$1"
+}
+not_server_image_pin() { ! server_image_pin "$1"; }
+unpinned_server_fixture() {
+  local prefix=$1
+  local output=$2
+  awk -v prefix="$prefix" '
+    /^            tag: "/ {
+      print prefix
+      print "            tag: \"4.1.0\""
+      next
+    }
+    { print }
+  ' gitops/e2e/env/inari-server.yaml > "$output"
+}
 openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
 runner_rbac() { sed -n '22,98p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 runner_agent_rbac() { sed -n '480,530p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
@@ -87,7 +103,15 @@ check "tunnel requires explicit source-build opt-in" grep -q 'ALLOW_SOURCE_BUILD
 check "server env has immutable chart bootstrap" grep -q 'targetRevision: inari-server-v' gitops/e2e/env/inari-server.yaml
 check "server env uses reachable OpenBao DNS" openbao_server gitops/e2e/env/inari-server.yaml
 check "Argo env-prep uses reachable OpenBao DNS" openbao_server gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "server env pins stable semantic version and digest" server_image_pin gitops/e2e/env/inari-server.yaml
 check "server env has no edge bootstrap image" not_in 'tag: edge' gitops/e2e/env/inari-server.yaml
+server_fixture_dir=$(mktemp -d)
+trap 'rm -rf -- "$server_fixture_dir"' EXIT
+fixture_pin='4.1.5@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+unpinned_server_fixture "            # tag: \"$fixture_pin\"" "$server_fixture_dir/commented.yaml"
+check "server env rejects a commented pin with unpinned active image" not_server_image_pin "$server_fixture_dir/commented.yaml"
+unpinned_server_fixture "            not-tag: \"$fixture_pin\"" "$server_fixture_dir/not-tag.yaml"
+check "server env rejects an unrelated key with unpinned active image" not_server_image_pin "$server_fixture_dir/not-tag.yaml"
 check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
 
 check "RC candidates declare stable component channel" grep -q 'componentChannel: "stable"' scripts/rc-candidate.mjs
