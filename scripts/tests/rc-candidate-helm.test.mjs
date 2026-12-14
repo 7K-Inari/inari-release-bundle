@@ -830,6 +830,14 @@ describe("canonical dependency-bearing chart packages", () => {
         { path: "pax", type: "x", body: paxRecord("path", "../escape") },
         { path: "parent/charts/alpha/Chart.yaml", body: "alpha" },
       ])],
+      ["duplicate-pax-path", testPackage([
+        {
+          path: "pax",
+          type: "x",
+          body: paxRecord("path", "../escape") + paxRecord("path", "parent/charts/alpha/Chart.yaml"),
+        },
+        { path: "parent/charts/alpha/Chart.yaml", body: "alpha" },
+      ])],
       ["gnu-path", testPackage([
         { path: "longname", type: "L", body: Buffer.from("/tmp/escape\0") },
         { path: "parent/charts/alpha/Chart.yaml", body: "alpha" },

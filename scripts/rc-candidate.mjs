@@ -754,7 +754,7 @@ function archiveNumber(bytes) {
 }
 
 function archivePax(body) {
-  const result = {};
+  const result = Object.create(null);
   let offset = 0;
   while (offset < body.length) {
     const space = body.indexOf(0x20, offset);
@@ -768,7 +768,9 @@ function archivePax(body) {
     const entry = record.slice(0, -1);
     const equals = entry.indexOf("=");
     if (equals <= 0) throw new Error("malformed chart archive PAX key/value");
-    result[entry.slice(0, equals)] = entry.slice(equals + 1);
+    const key = entry.slice(0, equals);
+    if (Object.hasOwn(result, key)) throw new Error(`duplicate chart archive PAX key ${JSON.stringify(key)}`);
+    result[key] = entry.slice(equals + 1);
     offset += length;
   }
   return result;
