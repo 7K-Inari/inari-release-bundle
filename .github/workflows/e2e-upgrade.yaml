@@ -17,8 +17,16 @@ on:
         description: Previous stable server X.Y.Z
         required: true
         type: string
+      previous-server-image-digest:
+        description: Previous stable server image digest (sha256:...)
+        required: true
+        type: string
       previous-console-image:
         description: Previous stable console X.Y.Z
+        required: true
+        type: string
+      previous-console-image-digest:
+        description: Previous stable console image digest (sha256:...)
         required: true
         type: string
 
@@ -42,6 +50,8 @@ jobs:
       upgrade-from-server-ref: ${{ inputs.previous-server-ref }}
       upgrade-from-console-ref: ${{ inputs.previous-console-ref }}
       upgrade-from-server-image: ${{ inputs.previous-server-image }}
+      upgrade-from-server-image-digest: ${{ inputs.previous-server-image-digest }}
       upgrade-from-console-image: ${{ inputs.previous-console-image }}
+      upgrade-from-console-image-digest: ${{ inputs.previous-console-image-digest }}
     secrets:
       ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}

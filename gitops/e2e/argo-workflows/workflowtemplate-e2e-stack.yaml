@@ -160,7 +160,11 @@ spec:
         value: ""
       - name: upgrade-from-server-image
         value: ""
+      - name: upgrade-from-server-image-digest
+        value: ""
       - name: upgrade-from-console-image
+        value: ""
+      - name: upgrade-from-console-image-digest
         value: ""
       - name: upgrade-drill-pause-minutes
         # "0" = no pause. Any other integer suspends the run that many
@@ -209,8 +213,12 @@ spec:
                   value: "{{tasks.resolve-previous.outputs.parameters.prev-console-ref}}"
                 - name: server-image
                   value: "{{tasks.resolve-previous.outputs.parameters.prev-server-image}}"
+                - name: server-image-digest
+                  value: "{{tasks.resolve-previous.outputs.parameters.prev-server-image-digest}}"
                 - name: console-image
                   value: "{{tasks.resolve-previous.outputs.parameters.prev-console-image}}"
+                - name: console-image-digest
+                  value: "{{tasks.resolve-previous.outputs.parameters.prev-console-image-digest}}"
                 # The old stack deploys non-HA: it only needs to work; the HA
                 # flip belongs to the candidate phase.
                 - name: ha
@@ -415,8 +423,12 @@ spec:
             value: "{{workflow.parameters.console-src-ref}}"
           - name: UPGRADE_FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
+          - name: UPGRADE_FROM_SERVER_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-server-image-digest}}"
           - name: UPGRADE_FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
+          - name: UPGRADE_FROM_CONSOLE_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-console-image-digest}}"
           - name: UPGRADE_FROM_SERVER_REF
             value: "{{workflow.parameters.upgrade-from-server-ref}}"
           - name: UPGRADE_FROM_CONSOLE_REF
@@ -472,6 +484,8 @@ spec:
             [ -n "$UPGRADE_FROM_SERVER_REF" ] && [ -n "$UPGRADE_FROM_CONSOLE_REF" ] || { echo "upgrade requires explicit previous chart refs" >&2; exit 1; }
             echo "$UPGRADE_FROM_SERVER" | grep -qE "$stable" || { echo "upgrade server baseline must be stable" >&2; exit 1; }
             echo "$UPGRADE_FROM_CONSOLE" | grep -qE "$stable" || { echo "upgrade console baseline must be stable" >&2; exit 1; }
+            echo "$UPGRADE_FROM_SERVER_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous server image digest must be sha256" >&2; exit 1; }
+            echo "$UPGRADE_FROM_CONSOLE_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous console image digest must be sha256" >&2; exit 1; }
           fi
           RUN_ID="{{workflow.uid}}"
           mkdir -p /artifacts/out
@@ -495,7 +509,9 @@ spec:
             --from-literal=agent-src-ref="$AGENT_SRC_REF" \
             --from-literal=console-src-ref="$CONSOLE_SRC_REF" \
             --from-literal=upgrade-from-server-image="$UPGRADE_FROM_SERVER" \
-            --from-literal=upgrade-from-console-image="$UPGRADE_FROM_CONSOLE"
+            --from-literal=upgrade-from-server-image-digest="$UPGRADE_FROM_SERVER_IMAGE_DIGEST" \
+            --from-literal=upgrade-from-console-image="$UPGRADE_FROM_CONSOLE" \
+            --from-literal=upgrade-from-console-image-digest="$UPGRADE_FROM_CONSOLE_IMAGE_DIGEST"
           echo "immutable run metadata written"
       outputs:
         artifacts:
@@ -533,14 +549,20 @@ spec:
             value: "{{workflow.parameters.upgrade-from-console-ref}}"
           - name: FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
+          - name: FROM_SERVER_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-server-image-digest}}"
           - name: FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
+          - name: FROM_CONSOLE_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-console-image-digest}}"
         source: |
           set -eu
           PREV_SERVER_REF="$FROM_SERVER_REF"
           PREV_CONSOLE_REF="$FROM_CONSOLE_REF"
           PREV_SERVER_IMAGE="$FROM_SERVER"
+          PREV_SERVER_IMAGE_DIGEST="$FROM_SERVER_IMAGE_DIGEST"
           PREV_CONSOLE_IMAGE="$FROM_CONSOLE"
+          PREV_CONSOLE_IMAGE_DIGEST="$FROM_CONSOLE_IMAGE_DIGEST"
           stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           valid_previous_ref() {
             echo "$1" | grep -qE '^[a-f0-9]{40}$' && return 0
@@ -553,12 +575,16 @@ spec:
             || { echo "previous console chart ref must be an inari-console stable tag or full commit" >&2; exit 1; }
           echo "$PREV_SERVER_IMAGE" | grep -qE "$stable" || { echo "previous server image must be exact stable X.Y.Z" >&2; exit 1; }
           echo "$PREV_CONSOLE_IMAGE" | grep -qE "$stable" || { echo "previous console image must be exact stable X.Y.Z" >&2; exit 1; }
-          echo "previous server:  chart ref $PREV_SERVER_REF, image $PREV_SERVER_IMAGE"
-          echo "previous console: chart ref $PREV_CONSOLE_REF, image $PREV_CONSOLE_IMAGE"
+          echo "$PREV_SERVER_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous server image digest must be sha256" >&2; exit 1; }
+          echo "$PREV_CONSOLE_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous console image digest must be sha256" >&2; exit 1; }
+          echo "previous server:  chart ref $PREV_SERVER_REF, image $PREV_SERVER_IMAGE@$PREV_SERVER_IMAGE_DIGEST"
+          echo "previous console: chart ref $PREV_CONSOLE_REF, image $PREV_CONSOLE_IMAGE@$PREV_CONSOLE_IMAGE_DIGEST"
           printf %s "$PREV_SERVER_REF" > /tmp/prev-server-ref
           printf %s "$PREV_CONSOLE_REF" > /tmp/prev-console-ref
           printf %s "$PREV_SERVER_IMAGE" > /tmp/prev-server-image
+          printf %s "$PREV_SERVER_IMAGE_DIGEST" > /tmp/prev-server-image-digest
           printf %s "$PREV_CONSOLE_IMAGE" > /tmp/prev-console-image
+          printf %s "$PREV_CONSOLE_IMAGE_DIGEST" > /tmp/prev-console-image-digest
       outputs:
         parameters:
           - name: prev-server-ref
@@ -570,9 +596,15 @@ spec:
           - name: prev-server-image
             valueFrom:
               path: /tmp/prev-server-image
+          - name: prev-server-image-digest
+            valueFrom:
+              path: /tmp/prev-server-image-digest
           - name: prev-console-image
             valueFrom:
               path: /tmp/prev-console-image
+          - name: prev-console-image-digest
+            valueFrom:
+              path: /tmp/prev-console-image-digest
 
     # --------------------------------------------------------- cosign-verify
     # Always on for candidate runs. Verifies server, kubeproxy, console, agent,
@@ -707,10 +739,10 @@ spec:
         source: |
           set -eu
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
-          SERVER_IMAGE_REF="$SERVER_IMAGE"
-          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE"
-          [ -z "$SERVER_DIGEST" ] || SERVER_IMAGE_REF="$SERVER_IMAGE@$SERVER_DIGEST"
-          [ -z "$CONSOLE_DIGEST" ] || CONSOLE_IMAGE_REF="$CONSOLE_IMAGE@$CONSOLE_DIGEST"
+          echo "$SERVER_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "$STAGE server image digest must be sha256" >&2; exit 1; }
+          echo "$CONSOLE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "$STAGE console image digest must be sha256" >&2; exit 1; }
+          SERVER_IMAGE_REF="$SERVER_IMAGE@$SERVER_DIGEST"
+          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE@$CONSOLE_DIGEST"
           mkdir -p /artifacts/out
 
           # Git refs are JSON-encoded inside patch_app before they are

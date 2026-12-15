@@ -32,6 +32,31 @@ unpinned_server_fixture() {
   ' gitops/e2e/env/inari-server.yaml > "$output"
 }
 openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
+upgrade_digest_validation_block() {
+  sed -n '/- name: Validate immutable previous-stable upgrade images/,/- name: Resolve and record one immutable candidate/p' .github/workflows/e2e-candidate.yaml
+}
+upgrade_digest_validation() {
+  local block
+  block="$(upgrade_digest_validation_block)"
+  grep -Fq "if: inputs.mode == 'upgrade'" <<< "$block" &&
+    grep -Fq '[[ "$expected" =~ $digest ]]' <<< "$block" &&
+    grep -Fq 'actual=$(oras resolve "$repository:$tag")' <<< "$block" &&
+    grep -Fq '[ "$actual" = "$expected" ]' <<< "$block"
+}
+upgrade_digest_wiring() {
+  local component=$1 uppercase=${1^^}
+  grep -Fq "previous-${component}-image-digest:" .github/workflows/e2e-upgrade.yaml &&
+    grep -Fq "upgrade-from-${component}-image-digest: \${{ inputs.previous-${component}-image-digest }}" .github/workflows/e2e-upgrade.yaml &&
+    grep -Fq "upgrade-from-${component}-image-digest:" .github/workflows/e2e-candidate.yaml &&
+    grep -Fq "UPGRADE_FROM_${uppercase}_IMAGE_DIGEST: \${{ inputs.upgrade-from-${component}-image-digest }}" .github/workflows/e2e-candidate.yaml &&
+    grep -Fq "upgrade-from-${component}-image-digest=\$UPGRADE_FROM_${uppercase}_IMAGE_DIGEST" .github/workflows/e2e-candidate.yaml &&
+    upgrade_digest_validation_block | grep -Fq "validate_previous ${component} ghcr.io/7k-inari/" &&
+    grep -Fq -- "- name: upgrade-from-${component}-image-digest" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq "name: UPGRADE_FROM_${uppercase}_IMAGE_DIGEST" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq "previous ${component} image digest must be sha256" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq -- "- name: prev-${component}-image-digest" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq "value: \"{{tasks.resolve-previous.outputs.parameters.prev-${component}-image-digest}}\"" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+}
 runner_rbac() { sed -n '22,98p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 runner_agent_rbac() { sed -n '480,530p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 runner_rollout_rbac() {
@@ -236,6 +261,11 @@ check "candidate result waits for the optional tunnel leg" grep -q 'needs: \[cha
 check "candidate result includes the tunnel outcome" grep -q 'tunnel=\$TUNNEL_RESULT' .github/workflows/e2e-candidate.yaml
 check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\{\{workflow\.parameters\.upgrade-from-(server|console)-ref\}\}"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "previous chart refs require stable tags or full commits" grep -q 'valid_previous_ref' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "upgrade server digest is explicit validated and propagated" upgrade_digest_wiring server
+check "upgrade console digest is explicit validated and propagated" upgrade_digest_wiring console
+check "upgrade digest validation compares GHCR tags only in upgrade mode" upgrade_digest_validation
+check "non-upgrade callers may omit previous image digests" bash -c 'for component in server console; do grep -A2 -F "upgrade-from-${component}-image-digest:" .github/workflows/e2e-candidate.yaml | grep -Fq '"'"'default: ""'"'"' || exit 1; done'
+check "env-prep rejects tag-only server and console images" bash -c 'grep -Fq '"'"'$STAGE server image digest must be sha256'"'"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml && grep -Fq '"'"'$STAGE console image digest must be sha256'"'"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml'
 check "promotion receipts revalidate the current RC PR head" grep -q 'requireCurrentRcPullRequest(receipt.rcPullRequest' scripts/rc-candidate.mjs
 check "obsolete upgrade fallback and report importer comments are removed" not_in 'resolve-previous falls back|onExit imports|report \(hard rule' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "active process has no Harbor proxy or scan controls" bash -c '! git grep -i -E "ghcr-proxy|harbor-scan|scan-critical-threshold|HARBOR_ROBOT|harbor\.7kgroup\.org" -- .github/workflows gitops/e2e scripts/e2e docs/e2e docs/release.md'

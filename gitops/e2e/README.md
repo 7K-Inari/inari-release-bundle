@@ -295,13 +295,24 @@ criteria are reviewed. Every run has two independent, explicit inputs:
 
 - the selected immutable **RC candidate** from the reviewed lock; and
 - a **previous-stable baseline** (`previous-server-ref`,
-  `previous-console-ref`, `previous-server-image`, `previous-console-image`).
+  `previous-console-ref`, `previous-server-image`, `previous-console-image`,
+  `previous-server-image-digest`, `previous-console-image-digest`). The shared
+  resolver requires strict `sha256:<64-hex>` digests and verifies that both
+  explicit GHCR tags still resolve to those exact digests before candidate
+  resolution or Argo submission. A missing, malformed, or moved-tag mismatch
+  fails closed; the baseline never deploys from a tag alone.
 
 The baseline never falls back to the candidate and the candidate never falls
 back to stable. Start a run with:
 
 ```
-gh workflow run e2e-upgrade.yaml --repo 7K-Inari/inari-release-bundle   -f previous-server-ref=inari-server-vX.Y.Z   -f previous-console-ref=inari-console-vX.Y.Z   -f previous-server-image=X.Y.Z   -f previous-console-image=X.Y.Z
+gh workflow run e2e-upgrade.yaml --repo 7K-Inari/inari-release-bundle \
+  -f previous-server-ref=inari-server-vX.Y.Z \
+  -f previous-console-ref=inari-console-vX.Y.Z \
+  -f previous-server-image=X.Y.Z \
+  -f previous-server-image-digest=sha256:SERVER_IMAGE_DIGEST \
+  -f previous-console-image=X.Y.Z \
+  -f previous-console-image-digest=sha256:CONSOLE_IMAGE_DIGEST
 ```
 
 The DAG deploys the baseline, writes an `e2e-<uid>-upgrade` fixture, converges
