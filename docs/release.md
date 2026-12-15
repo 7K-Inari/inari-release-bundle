@@ -149,6 +149,73 @@ If the RC selects server `3.1.0` and E2E fails:
 
 Each new PR head supersedes stale same-PR runs. Published OCI artifacts are never mutated or retagged.
 
+## Manual immutable debug stacks — NON-RELEASE / NON-GATING
+
+`e2e-manual.yaml` is a separate dispatch-only caller for an exact immutable base
+bundle and optional temporary component overrides. It never selects release,
+upgrade, weekly, chaos, reset, restore, or promotion modes, has no schedule or
+issues write permission, and serializes through `e2e-manual` plus the existing
+Argo `e2e-env-lock`. GitHub permits at most ten dispatch inputs, so the three
+component groups are nested under one validated `debug-overrides` object rather
+than exposed as twelve top-level inputs.
+
+| Input | Default | Contract |
+|---|---|---|
+| `channel` | `rc` | Base bundle chart channel `rc` or `stable`; stable+nightly is invalid |
+| `bundle-ref` | required | Full 40-hex bundle commit, never a branch |
+| `bundle-tag` | empty | Optional exact `inari-server-vX.Y.Z-rc.N` resolving to the bundle commit |
+| `mode` | `smoke` | `smoke` or `nightly`; no other execution mode |
+| `ha` | `false` | Existing environment-wide HA behavior only |
+| `include-quarantined` | `false` | Nightly-only; forced false for smoke and recorded in evidence |
+| `run-integration` | `true` | Source-pinned server integration |
+| `run-tunnel` | `false` | Digest-pinned kubeproxy/agent tunnel chain |
+| `debug-overrides` | empty | JSON object containing complete `server`, `agent`, and/or `console` groups |
+| `debug-reason` | empty | Required bounded, single-line, non-secret human reason with any override |
+
+The lock path remains fixed at `rc-candidate.lock.json`; overrides never mutate
+that lock, chart annotations, stable pins, or the base bundle. Each group rejects
+unknown/missing fields, empty values, oversized input, wrong repositories,
+short/uppercase commits, malformed digests, latest/tag-only references, and mixed
+grouped/individual forms. Source tags are optional but must resolve to the exact
+commit when present.
+
+- `server`: `version`, `sourceSha`, optional `sourceTag`, `imageRef`,
+  `kubeproxyRef`, and `openApiRef`. Artifact repositories are respectively
+  `inari-server`, `inari-kubeproxy`, and `inari-server-openapi`.
+- `agent`: `version`, `sourceSha`, optional `sourceTag`, matching `chartVersion`,
+  `imageRef`, and `chartRef` in `inari-agent` and `charts/inari-agent`. The
+  digest-pulled chart must have the exact chart version and an appVersion equal
+  to the frozen image tag, including a v-prefix when present.
+- `console`: `version`, `sourceSha`, optional `sourceTag`, `imageRef`,
+  `serverContractVersion`, `serverContractSourceSha`, optional
+  `serverContractSourceTag`, and `serverContractOpenApiRef`. The UI package and
+  digest-pulled contract must agree with this exact relationship.
+
+Every artifact ref has the form `ghcr.io/7k-inari/<expected>:TAG@sha256:DIGEST`.
+Resolution requires the tag to resolve to the supplied digest and an exact OCI
+source revision or accepted signed-provenance binding to the supplied commit.
+If the publisher exposes neither, resolution stops with a bounded publisher
+repair request. Temporary and edge tags are accepted only with their matching
+digest; execution never resolves them again.
+
+The trusted resolver runs from the manual caller SHA on main while chart content
+comes from `bundle-ref`. Base resolution uses the ordinary strict stable path.
+With overrides, the resulting `componentChannel=debug` candidate records the
+base candidate ID, overridden components, and resolver control SHA. Its candidate
+ID covers all of them and is deterministic across attempts; the human reason and
+run coordinates remain evidence metadata, not artifact identity. Argo
+independently checks manual provenance, every flattened ref/tag/digest, mode,
+quarantine choice, and mandatory cosign. Env-prep, agent installation, and the
+kubectl tunnel consume the frozen full refs without adding or removing prefixes.
+
+Debug evidence uses `debug-candidate-<run>-<attempt>` and
+`debug-candidate-result-<run>-<attempt>`, prominently marked **NON-RELEASE /
+NON-GATING**. Success supplies no release, promotion, M0, scheduled-nightly,
+load, chaos, or restore credit and cannot satisfy a green-RC promotion receipt.
+Manual API-schema behavior is unchanged: no API-schema leg is silently added to
+nightly. Live use requires separately reviewed exact coordinates and shared-env
+serialization; implementation alone performs no live dispatch.
+
 ## Read evidence and schedules
 
 For run `<run-id>` attempt `<attempt>`, download:

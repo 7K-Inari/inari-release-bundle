@@ -100,12 +100,17 @@ unified:
 |---|---|---|---|---|
 | **Release gate** (`E2E_MODE=release`, via thin `release-e2e.yaml` → Argo) | `(p0 \|\| smoke) && !quarantine` | `--grep "@p0\|@smoke" --grep-invert @quarantine` | `smoke` set only | **Yes** — blocks the Release PR |
 | **Nightly** (GitHub schedule → Argo, `E2E_MODE=nightly`) | `p0 \|\| p1 \|\| p2` incl. `quarantine` | `--grep "@p0\|@p1\|@p2"` incl. `@quarantine` (`continue-on-error`) | all | No — signal + flake sweep |
+| **Manual immutable debug** (dispatch-only `e2e-manual.yaml` → shared resolver → Argo) | `smoke`, or nightly `p0 \|\| p1 \|\| p2` with an explicit quarantine choice | matching smoke/nightly selection | matching mode | **No — NON-RELEASE / NON-GATING**; never scheduled-nightly, promotion, M0, load, chaos, or restore credit |
 | **Upgrade** (`E2E_MODE=upgrade`, phase 2 — W5) | `(p0 \|\| smoke) && !quarantine` (the gate selection, re-run on the upgraded stack) | `--grep "@p0\|@smoke" --grep-invert @quarantine` | full bootstrap set, post-upgrade | **No — non-gating** (dispatch-only until activation); any gate flip requires a separate review |
 | **Weekly** (GitHub schedule → Argo, `E2E_MODE=weekly`, phase 2) | — (W7 k6 + W9 Litmus are workflow legs, not suite labels. k6 runs for `weekly-suite=load|all`; five sequential chaos scenarios run for `chaos|all`, after successful/skipped k6. The default/cron remains `load` until the W9 activation gates.) | Chaos baseline/recovery `@smoke`; during-fault `@p0\|@smoke --grep-invert @quarantine` (NATS `@smoke` only). No standalone weekly Playwright shard | — | No |
 | **PostSync hook** (ArgoCD PostSync after env sync) | `smoke` | `--grep @smoke` | `smoke` | Sync health only |
 
 Notes:
 
+- A manual immutable debug run uses the same smoke/nightly suites and shared
+  environment serializer, but its `debug` candidate channel and artifact names
+  make it ineligible for every release or activation gate. Smoke cannot enable
+  quarantine; nightly records the include-quarantined choice explicitly.
 - The gate **never** runs a quarantined test, in any suite. A quarantined
   test never blocks a release.
 - HA is orthogonal to labels: `E2E_HA=1` adds the disruption legs as
