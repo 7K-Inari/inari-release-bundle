@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -36,33 +35,8 @@ def _fetch(request: Request):
     return json.loads(raw) if raw else None
 
 
-def _fetch_tenant_after_sync(request: Request):
-    """Cover the bounded org-membership/FGA materialization window after create."""
-    deadline = time.monotonic() + 120
-    while True:
-        try:
-            return _fetch(request)
-        except RuntimeError as error:
-            transient_forbidden = "failed: HTTP 403" in str(error)
-            if not transient_forbidden or time.monotonic() >= deadline:
-                raise
-            time.sleep(2)
-
-
 def ensure_plan_limits(user_token: str) -> str:
     slug = _required("E2E_FUZZ_ORG")
-    base_url = f"https://{_required('E2E_BASE_DOMAIN')}/api/v1"
-    tenant_request = Request(
-        f"{base_url}/tenants/{quote(slug, safe='')}",
-        headers={"Authorization": f"Bearer {user_token}"},
-        method="GET",
-    )
-    tenant = _fetch_tenant_after_sync(tenant_request) or {}
-    organization = tenant.get("organization") or {}
-    org_id = organization.get("keycloakOrgId", "")
-    if not org_id:
-        raise RuntimeError("fuzz tenant response carries no organization.keycloakOrgId")
-
     kc_base = _required("E2E_KC_URL").rstrip("/")
     token_request = Request(
         f"{kc_base}/realms/inari/protocol/openid-connect/token",
@@ -81,6 +55,20 @@ def ensure_plan_limits(user_token: str) -> str:
         raise RuntimeError("Keycloak admin token response carries no access_token")
 
     admin_auth = {"Authorization": f"Bearer {token}"}
+    organizations_request = Request(
+        f"{kc_base}/admin/realms/inari/organizations?{urlencode({'search': slug})}",
+        headers=admin_auth,
+        method="GET",
+    )
+    organizations = _fetch(organizations_request) or []
+    org_id = next(
+        (str(organization.get("id", "")) for organization in organizations
+         if organization.get("alias") == slug and organization.get("id")),
+        "",
+    )
+    if not org_id:
+        raise RuntimeError("Keycloak admin lookup found no exact fuzz-tenant alias")
+
     org_path = f"{kc_base}/admin/realms/inari/organizations/{quote(org_id, safe='')}"
     org_request = Request(org_path, headers=admin_auth, method="GET")
     org = _fetch(org_request)
