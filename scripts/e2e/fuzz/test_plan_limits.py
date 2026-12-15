@@ -56,7 +56,7 @@ class EnsurePlanLimitsContract(unittest.TestCase):
             {"id": "kc-1", "name": "e2e-run-fuzz", "attributes": {"unrelated": ["keep"]}}
         ) + self.membership_responses()
         try:
-            outcome = ensure_plan_limits.ensure_plan_limits("user-token")
+            outcome = ensure_plan_limits.ensure_plan_limits()
         except RuntimeError as error:
             self.fail(f"admin organization lookup was not used: {error}")
         self.assertEqual(outcome, "created")
@@ -80,7 +80,7 @@ class EnsurePlanLimitsContract(unittest.TestCase):
         mocked.side_effect = self.responses(
             {"id": "kc-1", "attributes": {"inari.plan.limits.v1": ['{"maxClusters":0}']}}
         )[:3] + self.membership_responses()
-        self.assertEqual(ensure_plan_limits.ensure_plan_limits("user-token"), "existing")
+        self.assertEqual(ensure_plan_limits.ensure_plan_limits(), "existing")
         self.assertEqual(mocked.call_count, 5)
         self.assertNotIn("PUT", [call.args[0].get_method() for call in mocked.call_args_list])
 

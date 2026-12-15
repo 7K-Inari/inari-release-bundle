@@ -67,7 +67,7 @@ def ensure_dev_admin_membership(admin_token: str, org_id: str) -> str:
     return "created"
 
 
-def ensure_plan_limits(user_token: str) -> str:
+def ensure_plan_limits() -> str:
     slug = _required("E2E_FUZZ_ORG")
     kc_base = _required("E2E_KC_URL").rstrip("/")
     token_request = Request(
@@ -127,5 +127,5 @@ def ensure_plan_limits(user_token: str) -> str:
 
 
 if __name__ == "__main__":
-    outcome = ensure_plan_limits(_required("E2E_TOKEN"))
+    outcome = ensure_plan_limits()
     print(f"fuzz: tenant {os.environ['E2E_FUZZ_ORG']} plan limits {outcome}")
