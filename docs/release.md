@@ -221,7 +221,8 @@ serialization; implementation alone performs no live dispatch.
 For run `<run-id>` attempt `<attempt>`, download:
 
 - `rc-candidate-<run-id>-<attempt>`: `candidate.json` and the PR summary table;
-- `rc-candidate-result-<run-id>-<attempt>`: final conclusion, integration result, candidate/lock/head/run identity, Argo name/UID, S3 prefix, and evidence hashes.
+- `rc-candidate-result-<run-id>-<attempt>`: final conclusion, integration result, candidate/lock/head/run identity, Argo name/UID, S3 prefix, and evidence hashes;
+- `argo-diagnostics-<run-id>-<attempt>`: failed-pod native logs and declared failed-suite JUnit, plus exit-handler logs, `manifest.txt`, `candidate.json`, and `run-outcome-junit.xml`. Collection uses the existing secured Argo connection, runs before the candidate gate, and is required for a green result; partial diagnostics are uploaded even when collection itself fails.
 
 The candidate records stable release URLs, source tags/full SHAs, all component and console-contract digests, exact bundle source, chart package or published OCI digests, and normalized `contentDigest` values. Candidate IDs exclude run-attempt coordinates, so an unchanged same-head retry retains its ID.
 
