@@ -18,6 +18,12 @@ not_in() { ! grep -Eq "$1" "$2"; }
 release_package_block() { sed -n '/- name: Package chart/,/- name: Verify package version matches manifest/p' .github/workflows/release.yaml; }
 release_shared_package() { release_package_block | grep -Fq 'scripts/rc-candidate.sh package'; }
 release_package_exact_commit() { release_package_block | grep -Fq -- '--bundle-ref "$GITHUB_SHA"'; }
+package_provenance_annotations() {
+  local chart
+  for chart in inari-platform inari-server inari-console inari-platform-graphs; do
+    grep -Fqx '  inari.io/package-provenance: "exact-source-deterministic-v1"' "charts/$chart/Chart.yaml" || return 1
+  done
+}
 server_image_pin() {
   grep -Eq '^            tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"[[:space:]]*$' "$1"
 }
@@ -255,6 +261,7 @@ check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSI
 check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
 check "release publisher shares candidate raw package implementation" release_shared_package
 check "release publisher packages the exact merged commit" release_package_exact_commit
+check "all bundle charts record exact-source package provenance" package_provenance_annotations
 check "release publisher has no divergent Helm packaging implementation" not_in 'helm (dependency build|package)' .github/workflows/release.yaml
 check "release publisher validates the exact local package digest" grep -Fq 'actual_package_digest=' .github/workflows/release.yaml
 check "release publisher pushes the shared package output" grep -Fq 'helm push "$PACKAGE_PATH"' .github/workflows/release.yaml

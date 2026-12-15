@@ -129,7 +129,7 @@ function lockHash(lock) {
   return `sha256:${createHash("sha256").update(candidateTools.canonicalJson(lock)).digest("hex")}`;
 }
 
-function chartYaml({ name, version, appVersion, hash, dependencies = [] }) {
+function chartYaml({ name, version, appVersion, hash, dependencies = [], provenance = false }) {
   const dependencyLines = dependencies.length === 0 ? [] : [
     "dependencies:",
     ...dependencies.flatMap(({ dependencyName, dependencyVersion, directory }) => [
@@ -147,6 +147,7 @@ function chartYaml({ name, version, appVersion, hash, dependencies = [] }) {
     "annotations:",
     '  inari.io/release-channel: "rc"',
     `  inari.io/candidate-lock-hash: "${hash}"`,
+    ...(provenance ? ['  inari.io/package-provenance: "exact-source-deterministic-v1"'] : []),
     "",
   ].join("\n");
 }
@@ -173,7 +174,7 @@ async function writeDependency(root, directory, name = directory) {
   ].join("\n"));
 }
 
-async function makeBundleFixture(label = "matrix") {
+async function makeBundleFixture(label = "matrix", { provenance = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), `inari-rc-helm-${label}-`));
   const source = join(directory, "source");
   await mkdir(source);
@@ -194,6 +195,7 @@ async function makeBundleFixture(label = "matrix") {
     appVersion: lock.server.version,
     hash,
     dependencies,
+    provenance,
   }));
   await writeFile(join(serverDirectory, "values.yaml"), "serverValue: baseline\n");
   await writeFile(join(serverDirectory, "templates/configmap.yaml"), [
@@ -216,7 +218,7 @@ async function makeBundleFixture(label = "matrix") {
   for (const [name, chart] of Object.entries(charts)) {
     const chartDirectory = join(source, "charts", name);
     await mkdir(chartDirectory, { recursive: true });
-    await writeFile(join(chartDirectory, "Chart.yaml"), chartYaml({ name, hash, ...chart }));
+    await writeFile(join(chartDirectory, "Chart.yaml"), chartYaml({ name, hash, ...chart, provenance }));
   }
   await writeFile(join(source, "charts/inari-console/values.yaml"), "bundle:\n  tag: 2.8.0\n");
   await mkdir(join(source, "charts/inari-console/templates"), { recursive: true });
@@ -729,11 +731,64 @@ describe("publisher raw package parity", () => {
     }
   });
 
-  it("matches direct candidate bytes for expanded dependencies and a dependency-free control", async () => {
-    const fixture = await makeBundleFixture("publisher");
+  it("retains provenance through normalization and intentionally moves raw and normalized identity", async () => {
+    const fixture = await makeSingleChartRepository();
+    const chartPath = "charts/inari-console";
+    const packageAt = async (ref, normalize) => {
+      let bytes;
+      const io = candidateTools.makeIo(fixture.directory, {
+        async onPackage(event) {
+          assert.equal(event.normalize, normalize);
+          bytes = await readFile(event.packagePath);
+        },
+      });
+      const digest = normalize
+        ? await io.packageNormalizedChart(ref, chartPath)
+        : await io.packageChart(ref, chartPath);
+      return { digest, bytes };
+    };
+    try {
+      const baselineRaw = await packageAt(fixture.ref, false);
+      const baselineNormalized = await packageAt(fixture.ref, true);
+      const chartFile = join(fixture.directory, chartPath, "Chart.yaml");
+      const original = await readFile(chartFile, "utf8");
+      assert.equal(original.includes("inari.io/package-provenance"), false);
+      await writeFile(chartFile, `${original}annotations:\n  inari.io/package-provenance: "exact-source-deterministic-v1"\n`);
+      await run("git", ["-C", fixture.directory, "add", "--", "charts/inari-console/Chart.yaml"]);
+      const provenanceRef = await commit(fixture.directory, "test: record package provenance");
+
+      const firstRaw = await packageAt(provenanceRef, false);
+      const firstNormalized = await packageAt(provenanceRef, true);
+      const secondRaw = await packageAt(provenanceRef, false);
+      const secondNormalized = await packageAt(provenanceRef, true);
+      assert.notEqual(firstRaw.digest, baselineRaw.digest, "packageDigest must include intentional provenance");
+      assert.notEqual(firstNormalized.digest, baselineNormalized.digest, "contentDigest must include intentional provenance");
+      assert.deepEqual(firstRaw.bytes, secondRaw.bytes, "annotated candidate package must be deterministic");
+      assert.deepEqual(firstNormalized.bytes, secondNormalized.bytes, "annotated normalized package must be deterministic");
+
+      const publisher = await packageWithPublisher(
+        fixture.directory,
+        provenanceRef,
+        chartPath,
+        join(fixture.directory, "publisher-provenance.tgz"),
+      );
+      assert.equal(publisher.digest, firstRaw.digest);
+      assert.deepEqual(publisher.bytes, firstRaw.bytes);
+
+      const chartEntry = parseTar(gunzipSync(firstNormalized.bytes))
+        .find((entry) => entry.path === "inari-console/Chart.yaml");
+      assert.ok(chartEntry, "normalized package must contain Chart.yaml");
+      assert.match(chartEntry.body.toString("utf8"), /^  inari\.io\/package-provenance: "?exact-source-deterministic-v1"?$/m);
+    } finally {
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("matches direct candidate and publisher bytes for all four charts with package provenance", async () => {
+    const fixture = await makeBundleFixture("publisher", { provenance: true });
     const observations = [];
     try {
-      for (const chartPath of [CHART_PATHS[0], CHART_PATHS[1]]) {
+      for (const chartPath of CHART_PATHS) {
         const name = basename(chartPath);
         const sample = `publisher-direct-${name}`;
         const io = candidateIo(fixture.clones[0].directory, fixture.lock, fixture.hash, sample, observations);

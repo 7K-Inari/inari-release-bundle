@@ -29,11 +29,20 @@ const rootOnly = split.split([{ files: ["release-please-config.json", "rc-candid
 for (const path of chartPaths) {
   assert.equal((rootOnly[path] || []).length, 0, `${path}: root-only metadata unexpectedly became a chart release`);
 }
-const annotations = split.split([{ files: chartPaths.map((path) => `${path}/Chart.yaml`) }]);
+const provenanceOnly = split.split([{
+  files: chartPaths.map((path) => `${path}/Chart.yaml`),
+  message: "fix(release): record deterministic package provenance",
+}]);
 for (const path of chartPaths) {
-  assert.equal(annotations[path].length, 1, `${path}: tracked chart metadata must trigger a release candidate`);
+  assert.equal(provenanceOnly[path].length, 1, `${path}: package provenance must trigger a release candidate`);
 }
-console.log("release-please grouped packages ignore root-only config/lock commits and include chart annotation changes");
+const rc2 = Version.parse("1.2.4-rc.2");
+assert.equal(
+  rc.determineReleaseType(rc2, fix).bump(rc2).toString(),
+  "1.2.4-rc.3",
+  "provenance-only chart changes must advance the strict RC sequence",
+);
+console.log("release-please grouped packages ignore root-only commits and advance rc.2 to rc.3 for all-chart package provenance");
 
 const schema = JSON.parse(readFileSync(join(installRoot, "node_modules/release-please/schemas/config.json"), "utf8"));
 const ajv = new Ajv({ strict: false, allErrors: true });

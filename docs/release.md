@@ -70,8 +70,14 @@ Confirm that:
 
 - all four bundle charts have RC versions but server/console appVersions remain stable and equal to the lock;
 - console `bundle.tag` and platform `agent.recommended` equal the stable lock;
-- every chart has `inari.io/release-channel: "rc"` and the current lock hash;
+- every chart has `inari.io/release-channel: "rc"`, the current lock hash, and `inari.io/package-provenance: "exact-source-deterministic-v1"`;
 - no component repository gained RC configuration or artifacts.
+
+### Publisher-only package fixes
+
+A merged workflow/scripts-only fix has no chart-scoped commit, so release-please intentionally creates no proposal. To publish that fix as a new immutable RC, add `inari.io/package-provenance: "exact-source-deterministic-v1"` to all four charts in a normal reviewed PR. This records the shared deterministic publisher contract as machine-readable chart/OCI provenance; do not use an empty commit, a comment-only diff, a channel toggle, or a hand-edited version as a trigger.
+
+The annotation remains in raw and normalized `Chart.yaml` content and therefore intentionally moves both `packageDigest` and `contentDigest`. The schema-v2 lock and every stable component pin remain unchanged. Release-please owns the next strict `rc.N`; the resulting Release PR requires fresh exact-head full E2E and normal publication, while historical RC packages remain immutable.
 
 ### 3. Review the required E2E gate
 
