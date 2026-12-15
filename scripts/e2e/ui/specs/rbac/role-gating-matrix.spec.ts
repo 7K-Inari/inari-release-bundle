@@ -44,7 +44,8 @@ import { SettingsPage } from "../../pages/settings/settings.page";
 // --- Permission bundles (regression guard) ---------------------------------
 //
 // Exact built-in bundles: migration 0029 seeded the originals; migration
-// 0031 (kubectl gateway) appended clusters.kubectl to admin + operator.
+// 0031 (kubectl gateway) appended clusters.kubectl and migration 0040 appended
+// resourcetargets.manage to admin + operator.
 // admin = the full static permission catalog; operator = admin minus the
 // tenant-administration domain; editor/viewer as seeded. Order-insensitive —
 // compared as sets.
@@ -58,6 +59,7 @@ const OPERATOR_PERMISSIONS = [
   "zones.manage",
   "fleet.manage",
   "policies.manage",
+  "resourcetargets.manage",
   "secretstores.manage",
   "extensions.manage",
   "extensions.invoke",
@@ -139,7 +141,7 @@ async function expectSettingsReadOnly(
 
 // --- bundle regression guard (API, dev-admin) -------------------------------
 
-test("seeded built-in role bundles match the migration-0029+0031 matrix @p1 @rbac", async () => {
+test("seeded built-in role bundles match the migration-0029+0031+0040 matrix @p1 @rbac", async () => {
   const api = await ApiClient.forPersona();
   const org = await api.resolveOrgSlug(TENANT_NAME);
   const listed = await api.get<{ roles?: { name: string; permissions?: string[] }[] | null }>(
@@ -153,7 +155,7 @@ test("seeded built-in role bundles match the migration-0029+0031 matrix @p1 @rba
       expect(actual, `built-in role "${role}" must exist in E2E Org`).toBeTruthy();
       expect(
         [...(actual ?? [])].sort(),
-        `bundle drift for built-in role "${role}" (migrations 0029+0031)`,
+        `bundle drift for built-in role "${role}" (migrations 0029+0031+0040)`,
       ).toEqual([...expected].sort());
     });
   }

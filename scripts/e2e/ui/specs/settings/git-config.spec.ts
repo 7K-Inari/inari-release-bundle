@@ -77,6 +77,7 @@ test("git config write path persists via the local provider @p1 @settings", asyn
   const git = new GitConfigSettingsPage(page);
 
   // --- mutate through the UI ---
+  await git.editDefaults();
   await poll(async () => expect(git.repoInput()).toHaveValue(original!.repo), {
     timeout: 20_000,
     interval: 1_000,
