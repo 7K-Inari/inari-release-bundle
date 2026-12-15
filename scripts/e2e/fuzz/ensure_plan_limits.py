@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -35,6 +36,19 @@ def _fetch(request: Request):
     return json.loads(raw) if raw else None
 
 
+def _fetch_tenant_after_sync(request: Request):
+    """Cover the bounded org-membership/FGA materialization window after create."""
+    deadline = time.monotonic() + 120
+    while True:
+        try:
+            return _fetch(request)
+        except RuntimeError as error:
+            transient_forbidden = "failed: HTTP 403" in str(error)
+            if not transient_forbidden or time.monotonic() >= deadline:
+                raise
+            time.sleep(2)
+
+
 def ensure_plan_limits(user_token: str) -> str:
     slug = _required("E2E_FUZZ_ORG")
     base_url = f"https://{_required('E2E_BASE_DOMAIN')}/api/v1"
@@ -43,7 +57,7 @@ def ensure_plan_limits(user_token: str) -> str:
         headers={"Authorization": f"Bearer {user_token}"},
         method="GET",
     )
-    tenant = _fetch(tenant_request) or {}
+    tenant = _fetch_tenant_after_sync(tenant_request) or {}
     organization = tenant.get("organization") or {}
     org_id = organization.get("keycloakOrgId", "")
     if not org_id:
