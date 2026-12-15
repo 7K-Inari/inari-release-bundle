@@ -101,6 +101,8 @@ test("git config write path persists via the local provider @p1 @settings", asyn
   );
 
   // --- restore the original config through the same UI path (shared org) ---
+  // Saving returns the card to its read-only view, so enter edit mode again.
+  await git.editDefaults();
   await git.setRepo(original!.repo);
   await git.save();
   // The second save hides and re-shows the saved card (component resets
