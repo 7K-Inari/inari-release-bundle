@@ -19,6 +19,15 @@ server_image_pin() {
   grep -Eq '^            tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"[[:space:]]*$' "$1"
 }
 not_server_image_pin() { ! server_image_pin "$1"; }
+apischema_go_runner() {
+  local image
+  image="$(awk '
+    /^    - name: apischema$/ { found = 1 }
+    found && $0 !~ /^    - name: apischema$/ && /^    - name: / { exit }
+    found && /^        image: / { sub(/^        image: /, ""); print }
+  ' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml)"
+  [ "$image" = 'golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452' ]
+}
 unpinned_server_fixture() {
   local prefix=$1
   local output=$2
@@ -165,6 +174,7 @@ check "HA local config uses the trusted-source file and writable cache" bash -c 
 check "HA scaffold run uses the canonical source-qualified route" grep -q 'templates/e2e/go-service/runs' scripts/e2e/stack/internal/inariapi/inariapi.go
 check "E2E template index is digest-pinned" grep -Eq 'indexRef: ghcr.io/7k-inari/e2e-templates/index@sha256:[a-f0-9]{64}' scripts/e2e/stack/testdata/trusted-sources-e2e.yaml
 check "API schema export creates its output directory" grep -q 'mkdir -p /srv/dist /srv/e2e /artifacts/out' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "apischema script uses the required digest-pinned Go 1.27 runner" apischema_go_runner
 check "agent chart download retries only its immutable blob" grep -q 'for attempt in 1 2 3 4' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent checksum strips the OCI digest algorithm prefix" grep -Fq 'layer_sha=${layer_digest#sha256:}' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent ESO assertion allows the cold-start budget" grep -Fq '"600s", "externalsecret/inari-agent-oidc-client"' scripts/e2e/stack/suite/cluster.go
