@@ -3,7 +3,8 @@ import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { before, describe, it } from "node:test";
@@ -12,6 +13,13 @@ import * as candidateTools from "../rc-candidate.mjs";
 
 const execFile = promisify(execFileCallback);
 const HELM_VERSION = /^v4\.3\.1(?:\+|$)/;
+const RC_CANDIDATE_CLI = fileURLToPath(new URL("../rc-candidate.sh", import.meta.url));
+const REPOSITORY_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const RC2_PLATFORM = {
+  ref: "c69f8c6fd974d6e9a0519ea8912e2c6a2c77df1e",
+  path: "charts/inari-platform",
+  packageDigest: "sha256:d019446cffe4434231e7398e011bab441ed9b97c2c3e08b4c6f47ef577898235",
+};
 const CHART_PATHS = [
   "charts/inari-server",
   "charts/inari-console",
@@ -282,6 +290,39 @@ function bytesDigest(bytes) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+async function runPublisher(args, options = {}) {
+  try {
+    const { stdout, stderr } = await execFile(RC_CANDIDATE_CLI, args, {
+      maxBuffer: 16 * 1024 * 1024,
+      ...options,
+    });
+    return { status: 0, stdout, stderr };
+  } catch (error) {
+    return {
+      status: typeof error.code === "number" ? error.code : 1,
+      stdout: error.stdout || "",
+      stderr: error.stderr || error.message,
+    };
+  }
+}
+
+async function packageWithPublisher(root, ref, chartPath, output, options = {}) {
+  await mkdir(dirname(output), { recursive: true });
+  const result = await runPublisher([
+    "package",
+    "--bundle-root", root,
+    "--bundle-ref", ref,
+    "--chart-path", chartPath,
+    "--output", output,
+  ], options);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const digest = result.stdout.trim();
+  assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  const bytes = await readFile(output);
+  assert.equal(digest, bytesDigest(bytes));
+  return { digest, bytes, output };
+}
+
 function tarString(bytes) {
   const end = bytes.indexOf(0);
   return bytes.subarray(0, end < 0 ? bytes.length : end).toString("utf8");
@@ -492,6 +533,63 @@ function candidateIo(root, lock, hash, sample, observations) {
   };
 }
 
+async function assertPublisherParity({
+  root,
+  ref,
+  chartPath,
+  outputDirectory,
+  sample,
+  candidate,
+  observations,
+  attempts = 2,
+}) {
+  const name = basename(chartPath);
+  const observed = observations.find(({ record }) => record.sample === sample
+    && record.chartPath === chartPath && record.mode === "raw");
+  assert.ok(observed, `missing observed raw candidate package for ${sample}/${chartPath}`);
+  const expectedDigest = candidate.bundle.charts[name].packageDigest;
+  assert.equal(observed.record.packageDigest, expectedDigest);
+  const publishers = [];
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const publisher = await packageWithPublisher(
+      root,
+      ref,
+      chartPath,
+      join(outputDirectory, `${sample}-${name}-${attempt}.tgz`),
+    );
+    assert.equal(publisher.digest, expectedDigest, `${sample}/${name} publisher digest`);
+    assert.deepEqual(publisher.bytes, observed.bytes, `${sample}/${name} publisher bytes`);
+    if (evidenceDirectory) {
+      await writeFile(join(evidenceDirectory, `${sample}-${name}-publisher-${attempt}.tgz`), publisher.bytes);
+    }
+    publishers.push(publisher);
+  }
+
+  const inventory = packageInventory(publishers[0].bytes);
+  assert.equal(inventory.gzip.mtime, 0);
+  assert.equal(inventory.gzip.os, 255);
+  if (chartPath === "charts/inari-server") {
+    const paths = inventory.entries.map((entry) => entry.path);
+    assert.deepEqual(paths, [...paths].sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right))));
+    assert.ok(inventory.entries.some((entry) => /(?:^|\/)charts\/[^/]+(?:\/|$)/.test(entry.path)),
+      "local file dependencies must be visible as expanded chart members");
+    assert.deepEqual(comparableArchive(inventory), comparableArchive(packageInventory(observed.bytes)));
+    const lock = parseTar(gunzipSync(publishers[0].bytes)).find((entry) => entry.path === "inari-server/Chart.lock");
+    assert.ok(lock, "dependency-bearing package must contain Chart.lock");
+    const lockText = lock.body.toString("utf8");
+    assert.equal(lockText.split("\n").filter((line) => line.startsWith("generated:")).length, 1);
+    assert.match(lockText, /^generated: "1970-01-01T00:00:00Z"$/m);
+    assert.match(lockText, /digest: sha256:[a-f0-9]{64}/);
+    for (const dependency of ["alpha", "beta", "gamma", "delta"]) {
+      assert.match(lockText, new RegExp(`name: ${dependency}(?:\\n|$)`));
+    }
+  } else {
+    assert.equal(inventory.dependencies.length, 0);
+    assert.equal(inventory.entries.some((entry) => /(?:^|\/)charts\/[^/]+(?:\/|$)/.test(entry.path)), false);
+  }
+  return publishers;
+}
+
 function identityDifferences(baseline, current, sample) {
   const differences = [];
   for (const path of CHART_PATHS) {
@@ -595,6 +693,118 @@ describe("real Helm candidate packaging test seam", () => {
   });
 });
 
+describe("publisher raw package parity", () => {
+  it("reproduces the reviewed dependency-free RC2 package through candidate and publisher entry points", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "inari-rc-publisher-rc2-"));
+    try {
+      const candidates = [];
+      for (let iteration = 0; iteration < 2; iteration += 1) {
+        let bytes;
+        const io = candidateTools.makeIo(REPOSITORY_ROOT, {
+          async onPackage(event) {
+            assert.equal(event.normalize, false);
+            bytes = await readFile(event.packagePath);
+          },
+        });
+        const digest = await io.packageChart(RC2_PLATFORM.ref, RC2_PLATFORM.path);
+        assert.equal(digest, RC2_PLATFORM.packageDigest);
+        assert.equal(bytesDigest(bytes), RC2_PLATFORM.packageDigest);
+        candidates.push({ digest, bytes });
+      }
+      const publishers = [];
+      for (let iteration = 0; iteration < 2; iteration += 1) {
+        publishers.push(await packageWithPublisher(
+          REPOSITORY_ROOT,
+          RC2_PLATFORM.ref,
+          RC2_PLATFORM.path,
+          join(directory, `publisher-${iteration}.tgz`),
+        ));
+      }
+      for (const publisher of publishers) {
+        assert.equal(publisher.digest, RC2_PLATFORM.packageDigest);
+        for (const candidate of candidates) assert.deepEqual(publisher.bytes, candidate.bytes);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("matches direct candidate bytes for expanded dependencies and a dependency-free control", async () => {
+    const fixture = await makeBundleFixture("publisher");
+    const observations = [];
+    try {
+      for (const chartPath of [CHART_PATHS[0], CHART_PATHS[1]]) {
+        const name = basename(chartPath);
+        const sample = `publisher-direct-${name}`;
+        const io = candidateIo(fixture.clones[0].directory, fixture.lock, fixture.hash, sample, observations);
+        const packageDigest = await io.packageChart(fixture.ref, chartPath);
+        const candidate = { bundle: { charts: { [name]: { packageDigest } } } };
+        await assertPublisherParity({
+          root: fixture.clones[0].directory,
+          ref: fixture.ref,
+          chartPath,
+          outputDirectory: join(fixture.directory, "publisher-direct"),
+          sample,
+          candidate,
+          observations,
+        });
+      }
+    } finally {
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid publisher inputs and cleans temporary packages after output failures", async () => {
+    const fixture = await makeSingleChartRepository();
+    try {
+      const valid = [
+        "package",
+        "--bundle-root", fixture.directory,
+        "--bundle-ref", fixture.ref,
+        "--chart-path", "charts/inari-console",
+      ];
+      const invalidCases = [
+        {
+          args: [...valid.map((value) => value === fixture.ref ? "not-a-commit" : value), "--output", join(fixture.directory, "bad-ref.tgz")],
+          expected: /package.*bundle commit/i,
+          output: join(fixture.directory, "bad-ref.tgz"),
+        },
+        {
+          args: [...valid, "--output", join(fixture.directory, "bad-path.tgz")].map((value) => value === "charts/inari-console" ? "charts/not-a-chart" : value),
+          expected: /package.*chart-path/i,
+          output: join(fixture.directory, "bad-path.tgz"),
+        },
+        {
+          args: valid,
+          expected: /package.*output/i,
+          output: join(fixture.directory, "missing-output.tgz"),
+        },
+      ];
+      for (const testCase of invalidCases) {
+        const result = await runPublisher(testCase.args);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, testCase.expected);
+        assert.equal(result.stdout, "");
+        await assert.rejects(readFile(testCase.output), { code: "ENOENT" });
+      }
+
+      const isolatedTemp = join(fixture.directory, "isolated-tmp");
+      const outputDirectory = join(fixture.directory, "output-is-a-directory");
+      await mkdir(isolatedTemp);
+      await mkdir(outputDirectory);
+      const result = await runPublisher([...valid, "--output", outputDirectory], {
+        env: { ...process.env, TMPDIR: isolatedTemp },
+      });
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, "");
+      assert.deepEqual(await readdir(isolatedTemp), []);
+      assert.equal(await run("git", ["-C", fixture.directory, "status", "--porcelain"]), "");
+    } finally {
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("dependency-bearing immutable candidate identities", () => {
   it("keeps raw, normalized, and candidate digests stable across the fixed clean-checkout matrix", async () => {
     const fixture = await makeBundleFixture();
@@ -635,6 +845,19 @@ describe("dependency-bearing immutable candidate identities", () => {
           for (const [name, expected] of Object.entries(CONTROL_DIGESTS)) {
             assert.equal(candidate.bundle.charts[name].packageDigest, expected.packageDigest, `${name} raw control identity changed`);
             assert.equal(candidate.bundle.charts[name].contentDigest, expected.contentDigest, `${name} normalized control identity changed`);
+          }
+          if (iteration === 0) {
+            for (const path of [CHART_PATHS[0], CHART_PATHS[1]]) {
+              await assertPublisherParity({
+                root: clone.directory,
+                ref: fixture.ref,
+                chartPath: path,
+                outputDirectory: join(fixture.directory, "publisher-matrix"),
+                sample,
+                candidate,
+                observations,
+              });
+            }
           }
           if (evidenceDirectory) {
             await writeFile(join(evidenceDirectory, `${sample}-fixture-candidate.json`), `${candidateTools.canonicalJson(candidate)}\n`);
@@ -731,6 +954,16 @@ describe("dependency-bearing immutable candidate identities", () => {
         await run("git", ["-C", fixture.source, "add", ...paths]);
         const variantRef = await commit(fixture.source, `test: ${variant.name}`);
         const candidate = await resolveAt(variantRef, `functional-${variant.name}`);
+        await assertPublisherParity({
+          root: fixture.source,
+          ref: variantRef,
+          chartPath: CHART_PATHS[0],
+          outputDirectory: join(fixture.directory, "publisher-functional"),
+          sample: `functional-${variant.name}`,
+          candidate,
+          observations,
+          attempts: 1,
+        });
         const baselineChart = baseline.bundle.charts["inari-server"];
         const chart = candidate.bundle.charts["inari-server"];
         assert.notEqual(chart.packageDigest, baselineChart.packageDigest, `${variant.name} must change packageDigest`);

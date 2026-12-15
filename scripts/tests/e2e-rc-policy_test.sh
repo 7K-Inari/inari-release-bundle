@@ -15,6 +15,9 @@ check() {
   fi
 }
 not_in() { ! grep -Eq "$1" "$2"; }
+release_package_block() { sed -n '/- name: Package chart/,/- name: Verify package version matches manifest/p' .github/workflows/release.yaml; }
+release_shared_package() { release_package_block | grep -Fq 'scripts/rc-candidate.sh package'; }
+release_package_exact_commit() { release_package_block | grep -Fq -- '--bundle-ref "$GITHUB_SHA"'; }
 server_image_pin() {
   grep -Eq '^            tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"[[:space:]]*$' "$1"
 }
@@ -250,6 +253,13 @@ check "resolver fetches unnamed Helm OCI layers by digest" grep -q '"blob", "fet
 check "agent installs the local digest-verified chart package" grep -q 'helm upgrade --install inari-agent-e2e /tmp/inari-agent-chart.tgz' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent no longer re-resolves a mutable chart tag at install" not_in 'VERSION_ARGS|helm upgrade --install inari-agent-e2e oci://' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "release evidence records normalized content and promotion provenance" grep -q 'contentDigest' .github/workflows/release.yaml
+check "release publisher shares candidate raw package implementation" release_shared_package
+check "release publisher packages the exact merged commit" release_package_exact_commit
+check "release publisher has no divergent Helm packaging implementation" not_in 'helm (dependency build|package)' .github/workflows/release.yaml
+check "release publisher validates the exact local package digest" grep -Fq 'actual_package_digest=' .github/workflows/release.yaml
+check "release publisher pushes the shared package output" grep -Fq 'helm push "$PACKAGE_PATH"' .github/workflows/release.yaml
+check "release publisher byte-compares the exact published package" bash -c 'grep -Fq '"'"'helm pull "oci://ghcr.io/7k-inari/charts/$CHART_NAME"'"'"' .github/workflows/release.yaml && grep -Fq '"'"'cmp "$PACKAGE_PATH" "$published_package"'"'"' .github/workflows/release.yaml'
+check "release evidence distinguishes package, manifest, and content digests" bash -c 'grep -Fq -- '"'"'--arg packageDigest "$PACKAGE_DIGEST"'"'"' .github/workflows/release.yaml && grep -Fq '"'"'packageDigest: $packageDigest'"'"' .github/workflows/release.yaml && grep -Fq '"'"'digest: $digest'"'"' .github/workflows/release.yaml && grep -Fq '"'"'contentDigest: $contentDigest'"'"' .github/workflows/release.yaml'
 check "merged release detection uses the Actions token for label mutations" grep -Fq 'token: ${{ secrets.GITHUB_TOKEN }}' .github/workflows/release.yaml
 check "release-pr App token has pinned inputs and exact permissions" release_pr_app_token_permissions .github/workflows/release-please.yml
 check "chart-sync App token has pinned inputs and exact permissions" chart_sync_app_token_permissions .github/workflows/chart-sync.yml

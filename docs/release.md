@@ -152,7 +152,9 @@ For run `<run-id>` attempt `<attempt>`, download:
 
 The candidate records stable release URLs, source tags/full SHAs, all component and console-contract digests, exact bundle source, chart package or published OCI digests, and normalized `contentDigest` values. Candidate IDs exclude run-attempt coordinates, so an unchanged same-head retry retains its ID.
 
-Before hashing a candidate package, the resolver canonicalizes only the **outer tar member order** for packages containing expanded chart dependencies and fixes the gzip wrapper's nonfunctional timestamp/OS fields. Dependency-free packages remain byte-for-byte untouched. Entry bytes and relevant tar metadata (including modes, ownership, and timestamps), parent content, and dependency content/version/repository declarations remain hashed; unsafe, duplicate, traversal, and special entries fail closed before replacement. This removes Helm's nondeterministic dependency-member iteration without changing schema-v2 lock semantics or hiding functional changes.
+Candidate `packageDigest` resolution and `release.yaml` publication use one exact-source raw packaging path. Both archive the selected full commit, build dependencies, pin only the generated `Chart.lock` timestamp, set extracted/dependency filesystem mtimes to epoch, and run Helm package. The publisher copies and pushes the exact package bytes hashed by that shared path; it does not maintain a second normalization implementation.
+
+After Helm packaging, the shared canonicalizer changes only the **outer tar member order** for packages containing expanded chart dependencies and the gzip wrapper's nonfunctional timestamp/OS fields. The post-package canonicalizer leaves dependency-free package bytes byte-for-byte untouched. Entry bytes and relevant tar metadata (including modes, ownership, and timestamps), parent content, and dependency content/version/repository declarations remain hashed; unsafe, duplicate, traversal, and special entries fail closed before replacement. This removes Helm's nondeterministic dependency-member iteration without changing schema-v2 lock semantics or hiding functional changes.
 
 The real local multi-dependency regression runs in CI under Helm v4.3.1 and needs no chart-repository network access:
 
@@ -160,7 +162,7 @@ The real local multi-dependency regression runs in CI under Helm v4.3.1 and need
 node --test scripts/tests/rc-candidate-helm.test.mjs
 ```
 
-It covers independent clean checkouts, raw and normalized packages, candidate identity, functional parent/dependency changes, unchanged nondependency controls, archive adversaries, and concurrent/failure cleanup. CI uploads its clearly test-only `rc-digest-regression-evidence-*` bundle on success or failure; this is not an RC candidate/result artifact.
+It covers independent clean checkouts, separate publisher CLI processes, byte-identical candidate/publisher raw packages for dependency-free and dependency-bearing charts, the reviewed RC2 fixed package vector, raw and normalized packages, candidate identity, functional parent/dependency changes, unchanged nondependency controls, archive adversaries, and concurrent/failure cleanup. CI uploads its clearly test-only `rc-digest-regression-evidence-*` bundle on success or failure; this is not an RC candidate/result artifact.
 
 ```sh
 gh run download <run-id> --repo 7K-Inari/inari-release-bundle \
@@ -170,7 +172,7 @@ gh run download <run-id> --repo 7K-Inari/inari-release-bundle \
 jq . candidate.json candidate-result.json
 ```
 
-Argo archives enriched `candidate.json`, `manifest.txt`, `run-outcome-junit.xml`, suite JUnit, Playwright HTML/JSON/traces, fuzz/chaos evidence, and native diagnostics under `e2e/<workflow-uid>/`. `release.yaml` also emits `chart-release.json` with channel, lock hash, content digest, immutable OCI digest, and promotion provenance when applicable.
+Argo archives enriched `candidate.json`, `manifest.txt`, `run-outcome-junit.xml`, suite JUnit, Playwright HTML/JSON/traces, fuzz/chaos evidence, and native diagnostics under `e2e/<workflow-uid>/`. `release.yaml` also emits `chart-release.json` with channel, lock hash, `packageDigest` (the exact Helm package/OCI layer bytes), `digest` (the separate OCI manifest), normalized `contentDigest`, and promotion provenance when applicable. Before recording that evidence, the publisher pulls the exact published chart version and requires its package bytes and SHA-256 to equal the pushed package.
 
 Scheduled behavior is deliberate:
 
@@ -201,6 +203,7 @@ Do not follow newer artifacts midway through a rerun. The PR head, lock, source 
 | Agent chart version/appVersion or recommendation mismatch | Run exact stable `inari-agent` chart sync; never use `latest` or a tag-only install |
 | Server/console appVersion or `bundle.tag` mismatch | Run exact stable chart sync for the owning component |
 | Channel/candidate-hash mismatch | Regenerate channel/lock metadata; do not edit a release-please version |
+| Candidate `packageDigest` differs from the published OCI layer | Repair the shared packager through a normal source PR and publish a new RC after fresh exact-head E2E; never repair, delete, or retag the existing RC |
 | Signature/SBOM/provenance failure | Repair the stable artifact publisher; do not disable verification |
 | Integration/E2E failure | Select a fixed stable component or fix the owning component/bundle through its normal process |
 | Superseded or stale result | Review only the newest PR-head candidate/result |
