@@ -1,6 +1,6 @@
 {
-  "charts/inari-platform": "0.6.0-rc.1",
-  "charts/inari-server": "0.3.0-rc.1",
-  "charts/inari-console": "0.6.0-rc.1",
-  "charts/inari-platform-graphs": "0.3.0-rc.1"
+  "charts/inari-platform": "0.6.0-rc.2",
+  "charts/inari-server": "0.3.0-rc.2",
+  "charts/inari-console": "0.6.0-rc.2",
+  "charts/inari-platform-graphs": "0.3.0-rc.2"
 }
