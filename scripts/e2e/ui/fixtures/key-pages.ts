@@ -59,7 +59,13 @@ export const KEY_PAGES: readonly KeyPage[] = [
     masks: (page) => [
       ...shellMasks(page),
       page.getByTestId("overview-stat-row"),
-      page.locator(".overview-grid .card-body"),
+      ...[
+        "card-cluster-health",
+        "card-activity",
+        "card-pending-approvals",
+        "card-resource-health",
+        "card-drift",
+      ].map((testId) => page.locator(`[data-testid="${testId}"] .card-body`)),
     ],
   },
   {

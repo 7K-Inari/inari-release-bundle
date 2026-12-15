@@ -77,6 +77,7 @@ test("git config write path persists via the local provider @p1 @settings", asyn
   const git = new GitConfigSettingsPage(page);
 
   // --- mutate through the UI ---
+  await git.editDefaults();
   await poll(async () => expect(git.repoInput()).toHaveValue(original!.repo), {
     timeout: 20_000,
     interval: 1_000,
@@ -100,15 +101,16 @@ test("git config write path persists via the local provider @p1 @settings", asyn
   );
 
   // --- restore the original config through the same UI path (shared org) ---
+  // Saving returns the card to its read-only view, so enter edit mode again.
+  await git.editDefaults();
   await git.setRepo(original!.repo);
   await git.save();
-  // The second save hides and re-shows the saved card (component resets
-  // `saved` on submit) and disables the button while the PUT is in flight,
-  // so require the card visible AND the button re-enabled.
+  // The second save resets `saved` on submit, then unmounts the edit form and
+  // returns to the read-only card. Require the success text and Edit Defaults.
   await poll(
     async () => {
       await expect(git.savedMessage()).toBeVisible();
-      await expect(git.saveButton()).toBeEnabled();
+      await expect(git.editDefaultsButton()).toBeVisible();
     },
     { timeout: 20_000, interval: 1_000, message: "git config restore confirmation" },
   );
