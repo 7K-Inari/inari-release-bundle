@@ -35,6 +35,38 @@ def _fetch(request: Request):
     return json.loads(raw) if raw else None
 
 
+def ensure_dev_admin_membership(admin_token: str, org_id: str) -> str:
+    """Ensure the fuzz caller is a member of its run-owned organization."""
+    kc_base = _required("E2E_KC_URL").rstrip("/")
+    auth = {"Authorization": f"Bearer {admin_token}"}
+    users_request = Request(
+        f"{kc_base}/admin/realms/inari/users?{urlencode({'username': 'dev-admin', 'exact': 'true'})}",
+        headers=auth,
+        method="GET",
+    )
+    users = _fetch(users_request) or []
+    user_id = next(
+        (str(user.get("id", "")) for user in users
+         if user.get("username") == "dev-admin" and user.get("id")),
+        "",
+    )
+    if not user_id:
+        raise RuntimeError("Keycloak admin lookup found no exact dev-admin user")
+    join = Request(
+        f"{kc_base}/admin/realms/inari/organizations/{quote(org_id, safe='')}/members",
+        data=json.dumps(user_id).encode(),
+        headers={**auth, "content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        _fetch(join)
+    except RuntimeError as error:
+        if "failed: HTTP 409" not in str(error):
+            raise
+        return "existing"
+    return "created"
+
+
 def ensure_plan_limits(user_token: str) -> str:
     slug = _required("E2E_FUZZ_ORG")
     kc_base = _required("E2E_KC_URL").rstrip("/")
@@ -77,21 +109,21 @@ def ensure_plan_limits(user_token: str) -> str:
     attributes = org.get("attributes") or {}
     if not isinstance(attributes, dict):
         raise RuntimeError("Keycloak organization attributes are not an object")
-    for value in attributes.get(PLAN_LIMITS_ATTRIBUTE, []):
-        if str(value).strip():
-            return "existing"
-
-    # Keycloak organization updates replace the full representation.
-    attributes[PLAN_LIMITS_ATTRIBUTE] = [UNLIMITED_PLAN]
-    org["attributes"] = attributes
-    put = Request(
-        org_path,
-        data=json.dumps(org).encode(),
-        headers={**admin_auth, "content-type": "application/json"},
-        method="PUT",
-    )
-    _fetch(put)
-    return "created"
+    outcome = "existing"
+    if not any(str(value).strip() for value in attributes.get(PLAN_LIMITS_ATTRIBUTE, [])):
+        # Keycloak organization updates replace the full representation.
+        attributes[PLAN_LIMITS_ATTRIBUTE] = [UNLIMITED_PLAN]
+        org["attributes"] = attributes
+        put = Request(
+            org_path,
+            data=json.dumps(org).encode(),
+            headers={**admin_auth, "content-type": "application/json"},
+            method="PUT",
+        )
+        _fetch(put)
+        outcome = "created"
+    ensure_dev_admin_membership(token, org_id)
+    return outcome
 
 
 if __name__ == "__main__":
