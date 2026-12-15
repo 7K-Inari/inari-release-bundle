@@ -22,9 +22,13 @@ export class GitConfigSettingsPage {
     return this.page.locator(".u-danger").first();
   }
 
+  editDefaultsButton(): Locator {
+    return this.page.getByRole("button", { name: "Edit Defaults", exact: true });
+  }
+
   /** Enter the edit form before locating its inputs. */
   async editDefaults(): Promise<void> {
-    await this.page.getByRole("button", { name: "Edit Defaults", exact: true }).click();
+    await this.editDefaultsButton().click();
   }
 
   /** The state-repo input (card field "Scaffold git org", #org-scaffold). */
