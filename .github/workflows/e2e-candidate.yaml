@@ -615,12 +615,23 @@ jobs:
             echo "nodes_collected=$node_count"
           } > "$DIAG_ROOT/collection-status.txt"
           exit "$collection_failed"
+      - name: Sanitize Argo diagnostics
+        id: sanitize
+        if: always() && steps.submit.outputs.wf-name != ''
+        env:
+          DIAG_ROOT: argo-diagnostics
+          SANITIZED_ROOT: argo-diagnostics-sanitized
+        run: |
+          set -uo pipefail
+          umask 077
+          rm -rf "$SANITIZED_ROOT"
+          python3 scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"
       - name: Upload Argo diagnostics
         if: always() && steps.submit.outputs.wf-name != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: argo-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: argo-diagnostics/
+          path: argo-diagnostics-sanitized/
           retention-days: 14
           if-no-files-found: error
       - name: Post final result
@@ -632,8 +643,9 @@ jobs:
           WF_UID: ${{ steps.submit.outputs.wf-uid }}
           RC: ${{ steps.wait.outputs.rc }}
           DIAGNOSTICS_RESULT: ${{ steps.diagnostics.conclusion }}
+          SANITIZE_RESULT: ${{ steps.sanitize.conclusion }}
         run: |
-          if [ -n "$WF" ] && [ "$RC" = 0 ] && [ "$DIAGNOSTICS_RESULT" = success ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
+          if [ -n "$WF" ] && [ "$RC" = 0 ] && [ "$DIAGNOSTICS_RESULT" = success ] && [ "$SANITIZE_RESULT" = success ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### E2E candidate result
           $result — \`$CANDIDATE_ID\`
           - Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF (UID \`$WF_UID\`)
@@ -646,9 +658,10 @@ jobs:
         env:
           RC: ${{ steps.wait.outputs.rc }}
           DIAGNOSTICS_RESULT: ${{ steps.diagnostics.conclusion }}
+          SANITIZE_RESULT: ${{ steps.sanitize.conclusion }}
         run: |
           if [ "${RC:-1}" != 0 ]; then exit "$RC"; fi
-          [ "$DIAGNOSTICS_RESULT" = success ]
+          [ "$DIAGNOSTICS_RESULT" = success ] && [ "$SANITIZE_RESULT" = success ]
 
   result:
     needs: [channel-state, resolve, server-integration, submit, kubectl-tunnel]

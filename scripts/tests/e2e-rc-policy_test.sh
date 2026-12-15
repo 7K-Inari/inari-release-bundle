@@ -77,6 +77,16 @@ diagnostics_upload_policy() {
     grep -Fq 'retention-days: 14' <<< "$block" &&
     grep -Fq 'collection_failed=1' <<< "$block"
 }
+diagnostics_sanitization_policy() {
+  local block sanitize upload
+  block="$(diagnostics_block)"
+  sanitize="$(grep -nF 'name: Sanitize Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
+  upload="$(grep -nF 'name: Upload Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
+  [ -n "$sanitize" ] && [ -n "$upload" ] && [ "$sanitize" -lt "$upload" ] &&
+    grep -Fq 'python3 scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"' <<< "$block" &&
+    grep -Fq 'path: argo-diagnostics-sanitized/' <<< "$block" &&
+    ! grep -Fq 'path: argo-diagnostics/' <<< "$block"
+}
 upgrade_digest_validation() {
   local block
   block="$(upgrade_digest_validation_block)"
@@ -279,7 +289,8 @@ check "final candidate-result artifact is always uploaded after resolution" grep
 check "failed Argo diagnostics are collected and uploaded before the gate" bash -c 'collect=$(grep -nF "name: Collect failed Argo diagnostics" .github/workflows/e2e-candidate.yaml | cut -d: -f1); upload=$(grep -nF "name: Upload Argo diagnostics" .github/workflows/e2e-candidate.yaml | cut -d: -f1); gate=$(grep -nF "name: Candidate gate result" .github/workflows/e2e-candidate.yaml | cut -d: -f1); [ -n "$collect" ] && [ -n "$upload" ] && [ -n "$gate" ] && [ "$collect" -lt "$upload" ] && [ "$upload" -lt "$gate" ]'
 check "failed pod and onExit logs plus small evidence are captured through Argo" diagnostics_logs_and_artifacts
 check "Argo diagnostics upload is fail-closed and retained" diagnostics_upload_policy
-check "candidate gate requires successful diagnostics" bash -c 'grep -Fq "DIAGNOSTICS_RESULT: \${{ steps.diagnostics.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$DIAGNOSTICS_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml'
+check "Argo diagnostics are sanitized before upload" diagnostics_sanitization_policy
+check "candidate gate requires successful diagnostics and sanitization" bash -c 'grep -Fq "DIAGNOSTICS_RESULT: \${{ steps.diagnostics.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "SANITIZE_RESULT: \${{ steps.sanitize.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$DIAGNOSTICS_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$SANITIZE_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml'
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
 check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "console contract OpenAPI signature is verified by digest" grep -q 'CONTRACT_OPENAPI_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
