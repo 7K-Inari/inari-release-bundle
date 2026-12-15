@@ -2,7 +2,7 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1144,6 +1144,22 @@ async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
   const bundleRoot = resolve(args["bundle-root"] || dirname(dirname(fileURLToPath(import.meta.url))));
+  if (command === "package") {
+    const chartPath = args["chart-path"];
+    if (!CHART_PATHS.includes(chartPath)) throw new Error(`package chart-path must be one of ${CHART_PATHS.join(", ")}`);
+    const bundleRef = args["bundle-ref"];
+    if (!SHA.test(bundleRef)) throw new Error("package requires a full bundle commit");
+    const output = args.output;
+    if (!output) throw new Error("package requires --output");
+    const publisherIo = makeIo(bundleRoot, {
+      async onPackage({ packagePath }) {
+        await mkdir(dirname(output), { recursive: true });
+        await copyFile(packagePath, output);
+      },
+    });
+    console.log(await publisherIo.packageChart(bundleRef, chartPath));
+    return;
+  }
   const io = makeIo(bundleRoot);
   if (command === "lock") {
     const selection = await selectionFromVersions({
@@ -1214,7 +1230,7 @@ async function main() {
     console.log(await io.packageNormalizedChart(bundleRef, chartPath));
     return;
   }
-  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|promote|result|digest|resolve} [options]");
+  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|promote|result|digest|package|resolve} [options]");
   const channel = args.channel || "rc";
   const promotionReceipt = args["promotion-receipt"]
     ? JSON.parse(await readFile(args["promotion-receipt"], "utf8"))
