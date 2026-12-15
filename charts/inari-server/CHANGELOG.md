@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0-rc.3](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.3.0-rc.2...inari-server-v0.3.0-rc.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **release:** record deterministic package provenance ([5168bd5](https://github.com/7K-Inari/inari-release-bundle/commit/5168bd5f711ad49db3484d8c08408e04d0b36a86))
+* **release:** record deterministic package provenance ([b880413](https://github.com/7K-Inari/inari-release-bundle/commit/b880413ae7f51e89c67d81428dbb661063e93cdb))
+
 ## [0.3.0-rc.2](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.3.0-rc.1...inari-server-v0.3.0-rc.2) (2026-12-15)
 
 
