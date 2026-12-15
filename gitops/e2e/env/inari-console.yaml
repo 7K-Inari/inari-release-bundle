@@ -25,7 +25,7 @@ spec:
           repository: ghcr.io/7k-inari/inari-ui-bundle
           # Immutable bootstrap only. env-prep always replaces this with the
           # selected console tag@digest before any suite runs.
-          tag: "2.0.0"
+          tag: "2.0.0@sha256:a14e6e443c845ddffbf6d2510b45c0d8ab19bc58431f5852159f081e9eb879d6"
         gateway:
           name: internet-gateway
           namespace: istio

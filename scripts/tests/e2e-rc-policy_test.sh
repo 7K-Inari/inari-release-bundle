@@ -178,6 +178,7 @@ check "server env rejects a commented pin with unpinned active image" not_server
 unpinned_server_fixture "            not-tag: \"$fixture_pin\"" "$server_fixture_dir/not-tag.yaml"
 check "server env rejects an unrelated key with unpinned active image" not_server_image_pin "$server_fixture_dir/not-tag.yaml"
 check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
+check "console env pins stable semantic version and digest" grep -Eq '^          tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"[[:space:]]*$' gitops/e2e/env/inari-console.yaml
 
 check "RC candidates declare stable component channel" grep -q 'componentChannel: "stable"' scripts/rc-candidate.mjs
 check "Argo independently requires stable components" grep -q 'componentChannel == "stable"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
