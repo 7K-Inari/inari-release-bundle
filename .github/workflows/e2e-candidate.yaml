@@ -52,7 +52,13 @@ on:
       upgrade-from-server-image:
         type: string
         default: ""
+      upgrade-from-server-image-digest:
+        type: string
+        default: ""
       upgrade-from-console-image:
+        type: string
+        default: ""
+      upgrade-from-console-image-digest:
         type: string
         default: ""
     secrets:
@@ -160,6 +166,27 @@ jobs:
       # The locked console source's own check-api-drift.sh uses yq. The resolver
       # feeds that gate a digest-pulled contract artifact via DRIFT_SPEC_FILE.
       - uses: mikefarah/yq@f2944b823f84906a127dbd29e4c2a3e60c4e550e # v4.54.3
+      - name: Validate immutable previous-stable upgrade images
+        if: inputs.mode == 'upgrade'
+        env:
+          UPGRADE_FROM_SERVER_IMAGE: ${{ inputs.upgrade-from-server-image }}
+          UPGRADE_FROM_SERVER_IMAGE_DIGEST: ${{ inputs.upgrade-from-server-image-digest }}
+          UPGRADE_FROM_CONSOLE_IMAGE: ${{ inputs.upgrade-from-console-image }}
+          UPGRADE_FROM_CONSOLE_IMAGE_DIGEST: ${{ inputs.upgrade-from-console-image-digest }}
+        run: |
+          set -euo pipefail
+          stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          digest='^sha256:[a-f0-9]{64}$'
+          validate_previous() {
+            local name=$1 repository=$2 tag=$3 expected=$4 actual
+            [[ "$tag" =~ $stable ]] || { echo "$name previous image must be exact stable X.Y.Z" >&2; exit 1; }
+            [[ "$expected" =~ $digest ]] || { echo "$name previous image digest must be sha256" >&2; exit 1; }
+            actual=$(oras resolve "$repository:$tag")
+            [ "$actual" = "$expected" ] || { echo "$name previous image tag $tag resolves to $actual, expected $expected" >&2; exit 1; }
+            echo "$name previous image $repository:$tag@$actual verified"
+          }
+          validate_previous server ghcr.io/7k-inari/inari-server "$UPGRADE_FROM_SERVER_IMAGE" "$UPGRADE_FROM_SERVER_IMAGE_DIGEST"
+          validate_previous console ghcr.io/7k-inari/inari-ui-bundle "$UPGRADE_FROM_CONSOLE_IMAGE" "$UPGRADE_FROM_CONSOLE_IMAGE_DIGEST"
       - name: Resolve and record one immutable candidate
         id: candidate
         env:
@@ -288,7 +315,9 @@ jobs:
       UPGRADE_FROM_SERVER_REF: ${{ inputs.upgrade-from-server-ref }}
       UPGRADE_FROM_CONSOLE_REF: ${{ inputs.upgrade-from-console-ref }}
       UPGRADE_FROM_SERVER_IMAGE: ${{ inputs.upgrade-from-server-image }}
+      UPGRADE_FROM_SERVER_IMAGE_DIGEST: ${{ inputs.upgrade-from-server-image-digest }}
       UPGRADE_FROM_CONSOLE_IMAGE: ${{ inputs.upgrade-from-console-image }}
+      UPGRADE_FROM_CONSOLE_IMAGE_DIGEST: ${{ inputs.upgrade-from-console-image-digest }}
     steps:
       - name: Install argo CLI
         run: |
@@ -350,7 +379,9 @@ jobs:
             -p "upgrade-from-server-ref=$UPGRADE_FROM_SERVER_REF"
             -p "upgrade-from-console-ref=$UPGRADE_FROM_CONSOLE_REF"
             -p "upgrade-from-server-image=$UPGRADE_FROM_SERVER_IMAGE"
-            -p "upgrade-from-console-image=$UPGRADE_FROM_CONSOLE_IMAGE")
+            -p "upgrade-from-server-image-digest=$UPGRADE_FROM_SERVER_IMAGE_DIGEST"
+            -p "upgrade-from-console-image=$UPGRADE_FROM_CONSOLE_IMAGE"
+            -p "upgrade-from-console-image-digest=$UPGRADE_FROM_CONSOLE_IMAGE_DIGEST")
           if [ -n "$PR" ]; then
             short_id=${CANDIDATE_ID#sha256:}
             args+=(--labels "e2e.inari.io/pr=$PR,e2e.inari.io/candidate=${short_id:0:20},e2e.inari.io/head=$BUNDLE_SHA")

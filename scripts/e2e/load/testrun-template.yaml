@@ -34,9 +34,8 @@ spec:
     - --tag
     - scenario=${SCENARIO}
   runner:
-    # Pinned runner via the Harbor ghcr proxy-cache (env image-pull
-    # convention; the package is public, no upstream creds needed).
-    image: harbor.7kgroup.org/ghcr-proxy/grafana/k6-operator:runner-v1.7.0
+    # Immutable upstream runner; the package is public, no upstream creds needed.
+    image: ghcr.io/grafana/k6-operator:runner-v1.7.0@sha256:438608609908bd244420f634634e771e6c180c9c34c3d45e4ae665294889008e
     metadata:
       labels:
         app.kubernetes.io/part-of: inari-e2e-workflows

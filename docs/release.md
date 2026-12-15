@@ -83,8 +83,17 @@ On `opened`, `reopened`, and every `synchronize`, `release-e2e.yaml` calls `e2e-
 - submits exact parameters to the existing Argo `e2e-stack`;
 - verifies server, kubeproxy, runtime and contract OpenAPI, agent, and console signatures by digest;
 - installs the agent from a local digest-verified chart package and checks live image IDs;
-- runs gate Ginkgo, API-schema, Playwright, HA, and Harbor scan coverage excluding quarantine;
+- runs gate Ginkgo, API-schema, Playwright, and HA coverage excluding quarantine;
 - posts candidate/result details, Argo identity, Actions artifacts, and the S3 prefix to the PR.
+
+All candidate images and OCI artifacts are sourced directly from their exact
+upstream GHCR tags and locked digests, preserving both platform children. Cosign
+verification of server, kubeproxy, runtime and contract OpenAPI, agent, and UI
+bundle remains mandatory. Harbor-based image vulnerability scanning is removed
+from the release process: **no vulnerability-scan coverage remains**, and no scan
+JUnit, skipped-scan substitute, or vulnerability report is produced. Historical
+evidence is retained, but a future green run needs a fresh exact-head candidate
+and cannot retroactively validate an older failed candidate.
 
 A maintainer may merge a green RC Release PR to publish immutable bundle RC charts. RC publication never moves `latest` or major/minor aliases.
 
@@ -161,7 +170,7 @@ gh run download <run-id> --repo 7K-Inari/inari-release-bundle \
 jq . candidate.json candidate-result.json
 ```
 
-Argo archives enriched `candidate.json`, `manifest.txt`, `run-outcome-junit.xml`, suite JUnit, Playwright HTML/JSON/traces, scan/fuzz/chaos evidence, and native diagnostics under `e2e/<workflow-uid>/`. `release.yaml` also emits `chart-release.json` with channel, lock hash, content digest, immutable OCI digest, and promotion provenance when applicable.
+Argo archives enriched `candidate.json`, `manifest.txt`, `run-outcome-junit.xml`, suite JUnit, Playwright HTML/JSON/traces, fuzz/chaos evidence, and native diagnostics under `e2e/<workflow-uid>/`. `release.yaml` also emits `chart-release.json` with channel, lock hash, content digest, immutable OCI digest, and promotion provenance when applicable.
 
 Scheduled behavior is deliberate:
 
@@ -193,7 +202,7 @@ Do not follow newer artifacts midway through a rerun. The PR head, lock, source 
 | Server/console appVersion or `bundle.tag` mismatch | Run exact stable chart sync for the owning component |
 | Channel/candidate-hash mismatch | Regenerate channel/lock metadata; do not edit a release-please version |
 | Signature/SBOM/provenance failure | Repair the stable artifact publisher; do not disable verification |
-| Harbor scan or integration/E2E failure | Select a fixed stable component or fix the owning component/bundle through its normal process |
+| Integration/E2E failure | Select a fixed stable component or fix the owning component/bundle through its normal process |
 | Superseded or stale result | Review only the newest PR-head candidate/result |
 | Token/RBAC failure | Check the presence of `RELEASE_PLEASE_APP_ID` and `RELEASE_PLEASE_APP_PRIVATE_KEY` without logging their values, the existing App installation's repository scope and permissions, and `ARGO_TOKEN` submit/status/stop permissions; never add an Actions-token fallback |
 | Inactive schedule | This is an intentional skip; activate an RC window before expecting scheduled RC selection |
@@ -247,4 +256,4 @@ Repository tests and static workflow/Argo validation do not prove a live release
 - Operator documentation: [inari-docs PR #30](https://github.com/7K-Inari/inari-docs/pull/30)
 - Server #236, agent #99, and UI #234 remain closed unmerged because component RCs are out of scope.
 
-Remaining live steps are human review/merge of implementation PRs with stable default `false`, owner token/RBAC validation, schema-v2 activation with existing stable components, and a non-stable bundle RC rehearsal. Capture opened/synchronize checks, lock/candidate/result IDs, Argo UID/S3 evidence, signature/scan/suite/HA results, scheduled selection/rerun identity, and stale-run supersession. Do not cut a component release solely for rehearsal and stop before every stable Release PR merge.
+Remaining live steps are human review/merge of implementation PRs with stable default `false`, owner token/RBAC validation, schema-v2 activation with existing stable components, and a non-stable bundle RC rehearsal. Capture opened/synchronize checks, lock/candidate/result IDs, Argo UID/S3 evidence, signature/suite/HA results, scheduled selection/rerun identity, and stale-run supersession. Do not cut a component release solely for rehearsal and stop before every stable Release PR merge.

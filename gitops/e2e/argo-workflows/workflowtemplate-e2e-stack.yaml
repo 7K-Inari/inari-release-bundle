@@ -18,9 +18,6 @@
 #   E2E_HA=1.
 # - Q9: PostSync smoke is chainsaw-only (gitops/e2e/chainsaw-hooks/);
 #   Ginkgo/Playwright smoke sets run via mode=smoke submissions.
-# - W6 (landed): the harbor-scan-gate leg fills the seam between
-#   cosign-verify and env-prep — release-only, parallel with cosign-verify;
-#   env-prep gates on both.
 # - W7 (landed): weekly mode gains the k6 load legs (k6-run template × 3
 #   scenarios, sequential, mode==weekly only). Load NEVER runs in PR or
 #   release gates (hard rule 6); thresholds gate via the runner exit code.
@@ -134,14 +131,6 @@ spec:
       - name: cosign-verify
         value: "true"
         enum: ["true"]
-      - name: scan-critical-threshold
-        # Release-mode Harbor/Trivy scan gate (W6): a candidate image fails
-        # when its Critical CVE count EXCEEDS this. CVE allowlists are
-        # managed in Harbor (project ghcr-proxy), never here — raise this
-        # only for a one-off debug submit, never on the release path.
-        # -1 force-fails every image (Critical ≥ 0 > -1) — the self-check
-        # that live-proves the >threshold verdict path.
-        value: "0"
       - name: include-quarantined
         value: "false"
         enum: ["true", "false"]
@@ -171,7 +160,11 @@ spec:
         value: ""
       - name: upgrade-from-server-image
         value: ""
+      - name: upgrade-from-server-image-digest
+        value: ""
       - name: upgrade-from-console-image
+        value: ""
+      - name: upgrade-from-console-image-digest
         value: ""
       - name: upgrade-drill-pause-minutes
         # "0" = no pause. Any other integer suspends the run that many
@@ -197,17 +190,6 @@ spec:
             template: cosign-verify
             depends: resolve
             when: "{{workflow.parameters.cosign-verify}} == true"
-          # Harbor/Trivy vulnerability scan gate (W6, plan C9/§5.2): release
-          # only, parallel with cosign-verify — fail fast and cheap before
-          # the expensive env-prep. Scans exactly the candidate image set
-          # (hard rule 5) in the ghcr-proxy project; pull-blocking stays OFF
-          # there (hard rule 7) — enforcement lives here, never in the pull
-          # path. Emits the synthetic `security` JUnit (taxonomy §1.2/§5) and
-          # archives the full vulnerability reports in S3.
-          - name: harbor-scan-gate
-            template: harbor-scan-gate
-            depends: resolve
-            when: "{{workflow.parameters.mode}} == release"
           # --- upgrade mode only (W5): previous-stable phase ----------------
           # Deploy the previous stable artifact set, write the pre-upgrade
           # fixture, then fall through to the normal candidate env-prep.
@@ -231,8 +213,12 @@ spec:
                   value: "{{tasks.resolve-previous.outputs.parameters.prev-console-ref}}"
                 - name: server-image
                   value: "{{tasks.resolve-previous.outputs.parameters.prev-server-image}}"
+                - name: server-image-digest
+                  value: "{{tasks.resolve-previous.outputs.parameters.prev-server-image-digest}}"
                 - name: console-image
                   value: "{{tasks.resolve-previous.outputs.parameters.prev-console-image}}"
+                - name: console-image-digest
+                  value: "{{tasks.resolve-previous.outputs.parameters.prev-console-image-digest}}"
                 # The old stack deploys non-HA: it only needs to work; the HA
                 # flip belongs to the candidate phase.
                 - name: ha
@@ -252,7 +238,7 @@ spec:
           # when-skipped and the fixture must still gate the candidate deploy.
           - name: env-prep
             template: env-prep
-            depends: (cosign-verify.Succeeded || cosign-verify.Skipped) && (harbor-scan-gate.Succeeded || harbor-scan-gate.Skipped) && (upgrade-fixture.Succeeded || upgrade-fixture.Skipped) && (upgrade-drill-pause.Succeeded || upgrade-drill-pause.Skipped)
+            depends: (cosign-verify.Succeeded || cosign-verify.Skipped) && (upgrade-fixture.Succeeded || upgrade-fixture.Skipped) && (upgrade-drill-pause.Succeeded || upgrade-drill-pause.Skipped)
             arguments:
               parameters:
                 - name: stage
@@ -437,8 +423,12 @@ spec:
             value: "{{workflow.parameters.console-src-ref}}"
           - name: UPGRADE_FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
+          - name: UPGRADE_FROM_SERVER_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-server-image-digest}}"
           - name: UPGRADE_FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
+          - name: UPGRADE_FROM_CONSOLE_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-console-image-digest}}"
           - name: UPGRADE_FROM_SERVER_REF
             value: "{{workflow.parameters.upgrade-from-server-ref}}"
           - name: UPGRADE_FROM_CONSOLE_REF
@@ -494,6 +484,8 @@ spec:
             [ -n "$UPGRADE_FROM_SERVER_REF" ] && [ -n "$UPGRADE_FROM_CONSOLE_REF" ] || { echo "upgrade requires explicit previous chart refs" >&2; exit 1; }
             echo "$UPGRADE_FROM_SERVER" | grep -qE "$stable" || { echo "upgrade server baseline must be stable" >&2; exit 1; }
             echo "$UPGRADE_FROM_CONSOLE" | grep -qE "$stable" || { echo "upgrade console baseline must be stable" >&2; exit 1; }
+            echo "$UPGRADE_FROM_SERVER_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous server image digest must be sha256" >&2; exit 1; }
+            echo "$UPGRADE_FROM_CONSOLE_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous console image digest must be sha256" >&2; exit 1; }
           fi
           RUN_ID="{{workflow.uid}}"
           mkdir -p /artifacts/out
@@ -517,7 +509,9 @@ spec:
             --from-literal=agent-src-ref="$AGENT_SRC_REF" \
             --from-literal=console-src-ref="$CONSOLE_SRC_REF" \
             --from-literal=upgrade-from-server-image="$UPGRADE_FROM_SERVER" \
-            --from-literal=upgrade-from-console-image="$UPGRADE_FROM_CONSOLE"
+            --from-literal=upgrade-from-server-image-digest="$UPGRADE_FROM_SERVER_IMAGE_DIGEST" \
+            --from-literal=upgrade-from-console-image="$UPGRADE_FROM_CONSOLE" \
+            --from-literal=upgrade-from-console-image-digest="$UPGRADE_FROM_CONSOLE_IMAGE_DIGEST"
           echo "immutable run metadata written"
       outputs:
         artifacts:
@@ -555,14 +549,20 @@ spec:
             value: "{{workflow.parameters.upgrade-from-console-ref}}"
           - name: FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
+          - name: FROM_SERVER_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-server-image-digest}}"
           - name: FROM_CONSOLE
             value: "{{workflow.parameters.upgrade-from-console-image}}"
+          - name: FROM_CONSOLE_IMAGE_DIGEST
+            value: "{{workflow.parameters.upgrade-from-console-image-digest}}"
         source: |
           set -eu
           PREV_SERVER_REF="$FROM_SERVER_REF"
           PREV_CONSOLE_REF="$FROM_CONSOLE_REF"
           PREV_SERVER_IMAGE="$FROM_SERVER"
+          PREV_SERVER_IMAGE_DIGEST="$FROM_SERVER_IMAGE_DIGEST"
           PREV_CONSOLE_IMAGE="$FROM_CONSOLE"
+          PREV_CONSOLE_IMAGE_DIGEST="$FROM_CONSOLE_IMAGE_DIGEST"
           stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           valid_previous_ref() {
             echo "$1" | grep -qE '^[a-f0-9]{40}$' && return 0
@@ -575,12 +575,16 @@ spec:
             || { echo "previous console chart ref must be an inari-console stable tag or full commit" >&2; exit 1; }
           echo "$PREV_SERVER_IMAGE" | grep -qE "$stable" || { echo "previous server image must be exact stable X.Y.Z" >&2; exit 1; }
           echo "$PREV_CONSOLE_IMAGE" | grep -qE "$stable" || { echo "previous console image must be exact stable X.Y.Z" >&2; exit 1; }
-          echo "previous server:  chart ref $PREV_SERVER_REF, image $PREV_SERVER_IMAGE"
-          echo "previous console: chart ref $PREV_CONSOLE_REF, image $PREV_CONSOLE_IMAGE"
+          echo "$PREV_SERVER_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous server image digest must be sha256" >&2; exit 1; }
+          echo "$PREV_CONSOLE_IMAGE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "previous console image digest must be sha256" >&2; exit 1; }
+          echo "previous server:  chart ref $PREV_SERVER_REF, image $PREV_SERVER_IMAGE@$PREV_SERVER_IMAGE_DIGEST"
+          echo "previous console: chart ref $PREV_CONSOLE_REF, image $PREV_CONSOLE_IMAGE@$PREV_CONSOLE_IMAGE_DIGEST"
           printf %s "$PREV_SERVER_REF" > /tmp/prev-server-ref
           printf %s "$PREV_CONSOLE_REF" > /tmp/prev-console-ref
           printf %s "$PREV_SERVER_IMAGE" > /tmp/prev-server-image
+          printf %s "$PREV_SERVER_IMAGE_DIGEST" > /tmp/prev-server-image-digest
           printf %s "$PREV_CONSOLE_IMAGE" > /tmp/prev-console-image
+          printf %s "$PREV_CONSOLE_IMAGE_DIGEST" > /tmp/prev-console-image-digest
       outputs:
         parameters:
           - name: prev-server-ref
@@ -592,15 +596,21 @@ spec:
           - name: prev-server-image
             valueFrom:
               path: /tmp/prev-server-image
+          - name: prev-server-image-digest
+            valueFrom:
+              path: /tmp/prev-server-image-digest
           - name: prev-console-image
             valueFrom:
               path: /tmp/prev-console-image
+          - name: prev-console-image-digest
+            valueFrom:
+              path: /tmp/prev-console-image-digest
 
     # --------------------------------------------------------- cosign-verify
     # Always on for candidate runs. Verifies server, kubeproxy, console, agent,
-    # and OpenAPI on ghcr.io (not the Harbor proxy-cache), keyless
-    # against the component repos' GitHub Actions identity — ported from the
-    # retired e2e-stack.yaml verify step.
+    # and OpenAPI directly on upstream GHCR by immutable digest, keyless against
+    # the component repos' GitHub Actions identity — ported from the retired
+    # e2e-stack.yaml verify step.
     - name: cosign-verify
       activeDeadlineSeconds: 600
       script:
@@ -663,116 +673,6 @@ spec:
                 name: argo-workflows-s3-credentials
                 key: ACCESS_SECRET_KEY
               key: e2e/{{workflow.uid}}/cosign/verify.log
-
-    # ------------------------------------------------------- harbor-scan-gate
-    # W6 (plan C9/§5.2): Trivy scans of the candidate image set via the
-    # Harbor API (driver: scripts/e2e/scan, Go). Release mode only. Per
-    # image: resolve the tag through the ghcr-proxy cache to its scannable
-    # digests (multi-arch indexes are scanned PER PLATFORM sub-manifest —
-    # Harbor registers pushed sub-manifests promptly while index/tag
-    # registration is async up to ~7 min and racy; the CVE content is the
-    # union of the platform manifests), kick blob caching, poll artifact
-    # registration, POST .../artifacts/{digest}/scan, poll
-    # ?with_scan_overview=true until scan_status=Success (async! never
-    # trusts a prior scan's freshness), archive the full
-    # additions/vulnerabilities reports in S3, and fail when the aggregate
-    # Critical count exceeds scan-critical-threshold. Scan API errors,
-    # including HTTP 400 scanner refusals, also fail the gate; there is no
-    # per-artifact scanner-refusal exemption. CVE allowlists are managed in
-    # Harbor, never in the driver. Complements cosign-verify
-    # (provenance), never replaces it. All Harbor traffic is in-cluster
-    # service DNS (harbor-core.harbor.svc: /api/v2.0, /v2/ proxy,
-    # /service/token — live-verified) — the gate never depends on the public
-    #
-    # Credentials: ESO secret harbor-scanner (harbor-scanner-secret.yaml;
-    # robot account with pull/read + scan/create on ghcr-proxy only —
-    # gitops/e2e/README.md §Harbor scan gate). optional: true so a missing
-    # secret fails LOUD in the driver (config-error JUnit, run Failed) —
-    # a gate that silently degrades to pass is worse than no gate.
-    - name: harbor-scan-gate
-      # Cold-cache worst case: 3 images × (proxy registration + queued Trivy
-      # scans of 2 platform manifests) — platforms scan concurrently per
-      # image, images serially.
-      activeDeadlineSeconds: 3300
-      volumes:
-        - name: work
-          emptyDir: {}
-      initContainers:
-        - name: clone-bundle
-          image: alpine/git:2.45.2
-          command: ["/bin/sh", "-c"]
-          args:
-            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD
-          env:
-            - name: REF
-              value: "{{workflow.parameters.charts-ref}}"
-          volumeMounts:
-            - name: work
-              mountPath: /work
-      script:
-        image: golang:1.26.3-bookworm
-        command: [sh]
-        env:
-          - name: SERVER_IMAGE
-            value: "{{workflow.parameters.server-image}}"
-          - name: CONSOLE_IMAGE
-            value: "{{workflow.parameters.console-image}}"
-          - name: AGENT_IMAGE
-            value: "{{workflow.parameters.agent-image}}"
-          - name: SCAN_CRITICAL_THRESHOLD
-            value: "{{workflow.parameters.scan-critical-threshold}}"
-          - name: SCAN_RUN_ID
-            value: "{{workflow.uid}}"
-          - name: HARBOR_ROBOT_USERNAME
-            valueFrom:
-              secretKeyRef: {name: harbor-scanner, key: username, optional: true}
-          - name: HARBOR_ROBOT_TOKEN
-            valueFrom:
-              secretKeyRef: {name: harbor-scanner, key: token, optional: true}
-        source: |
-          set -eu
-          # Nested Go module (scripts/e2e/scan/go.mod) — run from inside the
-          # module (the repo root has no go.mod; seed-leg precedent).
-          cd /work/scripts/e2e/scan
-          go run .
-        volumeMounts:
-          - name: work
-            mountPath: /work
-      outputs:
-        artifacts:
-          - name: junit
-            path: /artifacts/out/junit.xml
-            archive:
-              none: {}
-            s3:
-              bucket: argo-workflows-artifacts
-              endpoint: garage.garage.svc.cluster.local:3900
-              insecure: true
-              region: garage
-              accessKeySecret:
-                name: argo-workflows-s3-credentials
-                key: ACCESS_KEY_ID
-              secretKeySecret:
-                name: argo-workflows-s3-credentials
-                key: ACCESS_SECRET_KEY
-              key: e2e/{{workflow.uid}}/scan/junit.xml
-          # The full additions/vulnerabilities report per image — the
-          - name: reports
-            path: /artifacts/reports
-            archive:
-              none: {}
-            s3:
-              bucket: argo-workflows-artifacts
-              endpoint: garage.garage.svc.cluster.local:3900
-              insecure: true
-              region: garage
-              accessKeySecret:
-                name: argo-workflows-s3-credentials
-                key: ACCESS_KEY_ID
-              secretKeySecret:
-                name: argo-workflows-s3-credentials
-                key: ACCESS_SECRET_KEY
-              key: e2e/{{workflow.uid}}/scan/reports/
 
     # -------------------------------------------------------------- env-prep
     # Replaces kind bring-up: points the e2e env's per-component ArgoCD apps
@@ -839,10 +739,10 @@ spec:
         source: |
           set -eu
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
-          SERVER_IMAGE_REF="$SERVER_IMAGE"
-          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE"
-          [ -z "$SERVER_DIGEST" ] || SERVER_IMAGE_REF="$SERVER_IMAGE@$SERVER_DIGEST"
-          [ -z "$CONSOLE_DIGEST" ] || CONSOLE_IMAGE_REF="$CONSOLE_IMAGE@$CONSOLE_DIGEST"
+          echo "$SERVER_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "$STAGE server image digest must be sha256" >&2; exit 1; }
+          echo "$CONSOLE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "$STAGE console image digest must be sha256" >&2; exit 1; }
+          SERVER_IMAGE_REF="$SERVER_IMAGE@$SERVER_DIGEST"
+          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE@$CONSOLE_DIGEST"
           mkdir -p /artifacts/out
 
           # Git refs are JSON-encoded inside patch_app before they are
@@ -860,7 +760,7 @@ spec:
             def base: {
               replicaCount: 1,
               image: {
-                repository: "harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-server",
+                repository: "ghcr.io/7k-inari/inari-server",
                 tag: $tag,
                 pullPolicy: "Always"
               },
@@ -882,7 +782,7 @@ spec:
               },
               extraEnv: [
                 {name: "INARI_AGENT_GATEWAY_ADDRESS", value: "https://inari-e2e-gw.7kgroup.org"},
-                {name: "INARI_AGENT_IMAGE_REPO", value: "harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-agent"},
+                {name: "INARI_AGENT_IMAGE_REPO", value: "ghcr.io/7k-inari/inari-agent"},
                 {name: "INARI_GIT_PROVIDER", value: "local"},
                 {name: "INARI_GIT_LOCAL_ROOT", value: "/var/lib/inari/git"},
                 {name: "INARI_LOG_FORMAT", value: "json"},
@@ -920,7 +820,7 @@ spec:
             else base end')
           CONSOLE_VALUES=$(jq -nc --arg tag "$CONSOLE_IMAGE_REF" '{
             bundle: {
-              repository: "harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-ui-bundle",
+              repository: "ghcr.io/7k-inari/inari-ui-bundle",
               tag: $tag
             },
             gateway: {name: "internet-gateway", namespace: "istio", sectionName: "https-7kgroup"},
@@ -1518,7 +1418,7 @@ spec:
           discovery:
             name: inari-agent-e2e-discovery
           image:
-            repository: harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-agent
+            repository: ghcr.io/7k-inari/inari-agent
             tag: "$AGENT_TAG@$AGENT_DIGEST"
             pullPolicy: $PULL_POLICY
           config:
@@ -2470,26 +2370,6 @@ spec:
                 name: argo-workflows-s3-credentials
                 key: ACCESS_SECRET_KEY
               key: e2e/{{workflow.uid}}/upgrade/junit.xml
-          # Release mode only (W6): the Harbor scan gate's synthetic
-          # `security` JUnit — including the failed-gate case (the driver
-          # writes the JUnit before exiting non-zero).
-          - name: scan-junit
-            optional: true
-            path: /junit/scan-junit.xml
-            archive:
-              none: {}
-            s3:
-              bucket: argo-workflows-artifacts
-              endpoint: garage.garage.svc.cluster.local:3900
-              insecure: true
-              region: garage
-              accessKeySecret:
-                name: argo-workflows-s3-credentials
-                key: ACCESS_KEY_ID
-              secretKeySecret:
-                name: argo-workflows-s3-credentials
-                key: ACCESS_SECRET_KEY
-              key: e2e/{{workflow.uid}}/scan/junit.xml
           # Weekly mode only (W7): the three k6 load legs' JUnit
           # (k6-jslib-summary jUnit() shape — one plain pass/fail testcase
           # per threshold; no skipped, no time attributes).

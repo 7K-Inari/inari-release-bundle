@@ -32,6 +32,31 @@ unpinned_server_fixture() {
   ' gitops/e2e/env/inari-server.yaml > "$output"
 }
 openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:8200"' "$1" && not_in 'vault.int.7kgroup.org' "$1"; }
+upgrade_digest_validation_block() {
+  sed -n '/- name: Validate immutable previous-stable upgrade images/,/- name: Resolve and record one immutable candidate/p' .github/workflows/e2e-candidate.yaml
+}
+upgrade_digest_validation() {
+  local block
+  block="$(upgrade_digest_validation_block)"
+  grep -Fq "if: inputs.mode == 'upgrade'" <<< "$block" &&
+    grep -Fq '[[ "$expected" =~ $digest ]]' <<< "$block" &&
+    grep -Fq 'actual=$(oras resolve "$repository:$tag")' <<< "$block" &&
+    grep -Fq '[ "$actual" = "$expected" ]' <<< "$block"
+}
+upgrade_digest_wiring() {
+  local component=$1 uppercase=${1^^}
+  grep -Fq "previous-${component}-image-digest:" .github/workflows/e2e-upgrade.yaml &&
+    grep -Fq "upgrade-from-${component}-image-digest: \${{ inputs.previous-${component}-image-digest }}" .github/workflows/e2e-upgrade.yaml &&
+    grep -Fq "upgrade-from-${component}-image-digest:" .github/workflows/e2e-candidate.yaml &&
+    grep -Fq "UPGRADE_FROM_${uppercase}_IMAGE_DIGEST: \${{ inputs.upgrade-from-${component}-image-digest }}" .github/workflows/e2e-candidate.yaml &&
+    grep -Fq "upgrade-from-${component}-image-digest=\$UPGRADE_FROM_${uppercase}_IMAGE_DIGEST" .github/workflows/e2e-candidate.yaml &&
+    upgrade_digest_validation_block | grep -Fq "validate_previous ${component} ghcr.io/7k-inari/" &&
+    grep -Fq -- "- name: upgrade-from-${component}-image-digest" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq "name: UPGRADE_FROM_${uppercase}_IMAGE_DIGEST" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq "previous ${component} image digest must be sha256" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq -- "- name: prev-${component}-image-digest" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml &&
+    grep -Fq "value: \"{{tasks.resolve-previous.outputs.parameters.prev-${component}-image-digest}}\"" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+}
 runner_rbac() { sed -n '22,98p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 runner_agent_rbac() { sed -n '480,530p' gitops/e2e/argo-workflows/rbac.yaml | grep -Fq "$1"; }
 runner_rollout_rbac() {
@@ -160,7 +185,6 @@ check "HA resets agent arguments declaratively" agent_args_reset scripts/e2e/sta
 check "agent ensure resets leader arguments before Helm" agent_args_reset gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent ensure restores replicas after interrupted HA" grep -Fq '{"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","args":' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "HA traffic sampler wait covers HTTP latency" grep -Fq '10*time.Minute, 3*time.Second' scripts/e2e/stack/suite/disruption.go
-check "Harbor scan budget covers cold Trivy scans" grep -Fq 'ScanTimeout: 30 * time.Minute' scripts/e2e/scan/main.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
@@ -179,6 +203,7 @@ check "server env rejects a commented pin with unpinned active image" not_server
 unpinned_server_fixture "            not-tag: \"$fixture_pin\"" "$server_fixture_dir/not-tag.yaml"
 check "server env rejects an unrelated key with unpinned active image" not_server_image_pin "$server_fixture_dir/not-tag.yaml"
 check "console env has no main/edge bootstrap candidate" not_in 'targetRevision: main|tag: edge' gitops/e2e/env/inari-console.yaml
+check "console env pins stable semantic version and digest" grep -Eq '^          tag: "[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"[[:space:]]*$' gitops/e2e/env/inari-console.yaml
 
 check "RC candidates declare stable component channel" grep -q 'componentChannel: "stable"' scripts/rc-candidate.mjs
 check "Argo independently requires stable components" grep -q 'componentChannel == "stable"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
@@ -236,8 +261,22 @@ check "candidate result waits for the optional tunnel leg" grep -q 'needs: \[cha
 check "candidate result includes the tunnel outcome" grep -q 'tunnel=\$TUNNEL_RESULT' .github/workflows/e2e-candidate.yaml
 check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\{\{workflow\.parameters\.upgrade-from-(server|console)-ref\}\}"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "previous chart refs require stable tags or full commits" grep -q 'valid_previous_ref' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "upgrade server digest is explicit validated and propagated" upgrade_digest_wiring server
+check "upgrade console digest is explicit validated and propagated" upgrade_digest_wiring console
+check "upgrade digest validation compares GHCR tags only in upgrade mode" upgrade_digest_validation
+check "non-upgrade callers may omit previous image digests" bash -c 'for component in server console; do grep -A2 -F "upgrade-from-${component}-image-digest:" .github/workflows/e2e-candidate.yaml | grep -Fq '"'"'default: ""'"'"' || exit 1; done'
+check "env-prep rejects tag-only server and console images" bash -c 'grep -Fq '"'"'$STAGE server image digest must be sha256'"'"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml && grep -Fq '"'"'$STAGE console image digest must be sha256'"'"' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml'
 check "promotion receipts revalidate the current RC PR head" grep -q 'requireCurrentRcPullRequest(receipt.rcPullRequest' scripts/rc-candidate.mjs
 check "obsolete upgrade fallback and report importer comments are removed" not_in 'resolve-previous falls back|onExit imports|report \(hard rule' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "active process has no Harbor proxy or scan controls" bash -c '! git grep -i -E "ghcr-proxy|harbor-scan|scan-critical-threshold|HARBOR_ROBOT|harbor\.7kgroup\.org" -- .github/workflows gitops/e2e scripts/e2e docs/e2e docs/release.md'
+check "Harbor scanner process assets are removed" bash -c 'test ! -d scripts/e2e/scan && test ! -e gitops/e2e/argo-workflows/harbor-scanner-secret.yaml'
+check "server and agent active sources use exact upstream GHCR" bash -c 'grep -Fq '"'"'repository: ghcr.io/7k-inari/inari-server'"'"' gitops/e2e/env/inari-server.yaml && grep -Fq '"'"'value: "ghcr.io/7k-inari/inari-agent"'"'"' gitops/e2e/env/inari-server.yaml && grep -Fq '"'"'repository: ghcr.io/7k-inari/inari-ui-bundle'"'"' gitops/e2e/env/inari-console.yaml'
+check "k6 runner uses immutable upstream GHCR digest" grep -Fq 'image: ghcr.io/grafana/k6-operator:runner-v1.7.0@sha256:438608609908bd244420f634634e771e6c180c9c34c3d45e4ae665294889008e' scripts/e2e/load/testrun-template.yaml
+check "env-prep requires cosign without Harbor nodes" grep -qF 'depends: (cosign-verify.Succeeded || cosign-verify.Skipped) && (upgrade-fixture.Succeeded || upgrade-fixture.Skipped) && (upgrade-drill-pause.Succeeded || upgrade-drill-pause.Skipped)' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "all non-scan release DAG nodes remain present" bash -c 'for node in resolve cosign-verify env-prep seed chainsaw-verify agent-ensure ginkgo playwright apischema; do grep -Fq "name: $node" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml || exit 1; done'
+check "six digest-pinned cosign verification calls remain mandatory" bash -c 'grep -Fq -- '"'"'-p "cosign-verify=true"'"'"' .github/workflows/e2e-candidate.yaml && for var in SERVER_DIGEST KUBEPROXY_DIGEST CONSOLE_DIGEST AGENT_DIGEST OPENAPI_DIGEST CONTRACT_OPENAPI_DIGEST; do grep -Fq "$var" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml || exit 1; done'
+check "candidate results retain schema v1 without Harbor fields" bash -c 'grep -Fq '"'"'schemaVersion: 1,'"'"' scripts/rc-candidate.mjs && ! grep -Eq '"'"'harborScan|vulnerabilityEvidence|releaseEligible'"'"' scripts/rc-candidate.mjs'
+check "release process discloses removed vulnerability-scan coverage" grep -Fq 'no vulnerability-scan coverage' docs/release.md
 
 if (( failures > 0 )); then
   echo "$failures E2E RC policy check(s) failed" >&2

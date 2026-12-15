@@ -242,7 +242,7 @@ docker-only in GHA and are **not** part of the Argo contract.
 
 | Phase | Contract change |
 |---|---|
-| P0 — foundation | This document is the P0 "env contract documented" exit criterion; env stands up with real ingress (`E2E_BASE_DOMAIN`, `E2E_KC_URL`), git service (`E2E_GIT_URL`), Harbor proxy-cache |
+| P0 — foundation | This document is the P0 "env contract documented" exit criterion; env stands up with real ingress (`E2E_BASE_DOMAIN`, `E2E_KC_URL`), git service (`E2E_GIT_URL`), and direct immutable GHCR artifact pulls |
 | P1b — Ginkgo restructure | `suite/env.go` reworked to the target contract; attach mode becomes the only CI mode; handoff read from the `e2e-handoff` ConfigMap |
 | P1c — de-kind | `helpers/env.ts` re-parameterized; `ui-proxy.mjs` deleted; `git-config.spec.ts` on `E2E_GIT_URL`; seed becomes a workflow step emitting `E2E_SEEDED` |
 | P1d — Argo + immutable evidence | WorkflowTemplate injects the full contract; thin GHA wrappers resolve one candidate and pass its exact commits/digests plus portable JUnit/S3 evidence |
