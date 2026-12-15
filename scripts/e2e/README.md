@@ -16,7 +16,14 @@ persistent e2e environment — the stack leg (env re-convergence → seed →
 suite legs → JUnit/native evidence → S3) lives in the cluster. The kind-era
 reusable GHA workflow `.github/workflows/e2e-stack.yaml` is retired.
 Only same-repository release-please PRs enter the gate. Fork and non-release
-branches skip without secrets; every accepted update resolves a fresh candidate. Suites are organized by surface (per the approved e2e
+branches skip without secrets; every accepted update resolves a fresh candidate.
+
+Active artifact pulls use exact upstream GHCR tags/digests. Cosign and the other
+signature/provenance checks remain mandatory. Harbor-based image vulnerability
+scanning is removed from the process, so **no vulnerability-scan coverage remains**
+and no scan JUnit or vulnerability report is emitted.
+
+Suites are organized by surface (per the approved e2e
 architecture plan §1, "Unified testing folder structure"):
 
 ```
@@ -26,8 +33,6 @@ scripts/e2e/
 │   └── specs/a11y/           # @p2 @a11y axe WCAG scans (W8); both nightly-only
 ├── api/
 │   └── api_schema_e2e_test.go    # API ↔ OpenAPI schema conformance (Go, tag e2e)
-├── scan/                       # Harbor/Trivy scan-gate driver (Go module) — the release-gate
-│                               #   harbor-scan-gate leg on the e2e-stack WorkflowTemplate (W6)
 ├── fuzz/                       # Schemathesis config + stdlib token/tenant helpers + stdlib
 │                               #   contract tests — the nightly fuzz leg (W8; never in gates)
 ├── load/                       # k6 load scenarios (flat: common.js + k6-summary.js + 3 scenarios +
@@ -77,8 +82,7 @@ scripts/e2e/
 | Console UI e2e (full, incl. quarantine) | `ui/` (Playwright Test) | `npx playwright test --config playwright.config.ci.ts --grep "@p0\|@p1\|@p2"` (includes `@quarantine`, `continue-on-error`) | the same GitHub-scheduled nightly Argo run — single env re-convergence, playwright legs run the full tag set | No — nightly only, non-blocking |
 | Console visual + accessibility (W8) | `ui/specs/visual/` (+ committed container-locked snapshots) and `ui/specs/a11y/` | targeted: `npx playwright test --grep "@visual\|@a11y"` in `ui/`; normal runs use the existing priority filters | the existing two `playwright` shards select both `@p2` layers in `mode=nightly`; no new workflow leg | No — `@p2` keeps both layers out of release, upgrade, and smoke gates |
 | Upgrade path (previous stable → candidate) | reuses `stack/` + `ui/` gate selections on the upgraded env; the leg itself lives in `gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml` (`mode=upgrade`: resolve-previous → env-prep-previous → fixture → candidate env-prep → suites → upgrade-assert) | Argo workflow on the live env; Ginkgo `(p0\|\|smoke)&&!quarantine` + Playwright `--grep "@p0\|@smoke" --grep-invert @quarantine` + fixture-survival JUnit | `.github/workflows/e2e-upgrade.yaml` (dispatch-only with an explicit previous-stable baseline); drill runbook in `gitops/e2e/README.md` | No — non-gating; release-gating flip is a follow-up after ~2 weeks stable |
-| Harbor image scan gate (W6) | `scan/` (Go driver: resolve tag → per-platform digests → register → trigger → poll → threshold → report) + the `harbor-scan-gate` leg in `gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml` | `go run .` in `scan/` (unit tests: `go test ./...`); on the cluster the leg runs it against Harbor's in-cluster core service (project `ghcr-proxy`) | the `e2e-stack` WorkflowTemplate in `mode=release` (parallel with cosign-verify, before env-prep); emits the `security` JUnit + full CVE reports in S3 | **Yes** — fails the release run when any candidate image exceeds `scan-critical-threshold` (default 0) Critical CVEs |
-| Load suite (W7) | `load/` (k6 scenarios: permissions-cache, login-storm, provisioning-outbox — flat layout, vendored k6-summary; see `load/README.md`) + the `k6-run` legs in the e2e-stack WorkflowTemplate (`mode=weekly`) | k6-operator TestRuns on the e2e env (`harbor.7kgroup.org/ghcr-proxy/grafana/k6-operator` runner); locally any `k6 run` with the contract env vars | `.github/workflows/e2e-weekly.yaml` — Saturday 02:17 UTC or dispatch, resolving the selected RC before Argo submission | **No — never in PR or release gates** (hard rule 6); threshold breaches fail the weekly run (k6 nonzero exit) and are archived in S3 |
+| Load suite (W7) | `load/` (k6 scenarios: permissions-cache, login-storm, provisioning-outbox — flat layout, vendored k6-summary; see `load/README.md`) + the `k6-run` legs in the e2e-stack WorkflowTemplate (`mode=weekly`) | k6-operator TestRuns on the e2e env (direct `ghcr.io/grafana/k6-operator:runner-v1.7.0@sha256:438608609908bd244420f634634e771e6c180c9c34c3d45e4ae665294889008e` runner); locally any `k6 run` with the contract env vars | `.github/workflows/e2e-weekly.yaml` — Saturday 02:17 UTC or dispatch, resolving the selected RC before Argo submission | **No — never in PR or release gates** (hard rule 6); threshold breaches fail the weekly run (k6 nonzero exit) and are archived in S3 |
 | Chaos resilience (W9) | `chaos/` (stdlib Go driver, pinned Litmus 3.31.0 experiments/engines, Playwright marker reporter) + five sequential `chaos-run` legs and `chaos-rbac.yaml` | `go test ./...` and `node --test reporter.test.mjs` in `chaos/`; live: `argo submit --from workflowtemplate/e2e-stack -n inari-e2e -p mode=weekly -p weekly-suite=chaos -p chaos-scenario=<scenario> -p ha=true ...` (see `chaos/README.md`) | manual chaos-only acceptance now; scheduled `weekly-suite=all` only after three green scheduled nightlies + latest scheduled k6 and an enabled restore-tested reset. Cron remains `load` until then | **No — never in PR or release gates**; each leg emits `chaos.<scenario>` JUnit/native score + S3 evidence. Manual negative-control intentionally fails then recovers |
 | Nightly CNPG reset / DR | `reset/` (stdlib Go driver) + `chainsaw/dr/restored-content` + `workflowtemplate-e2e-nightly-reset.yaml` | `go test ./...`, `go test -race ./...`, `go vet ./...` in `reset/`; offline Argo/actionlint/YAML checks | Later reviewed manual submission with an exact source SHA after owner Garage/Vault setup; CronWorkflow and ScheduledBackup remain suspended until proof | **No live or scheduled evidence in this child**; exact Backup/restore/marker/timing/cleanup/semaphore evidence is required for later acceptance |
 | kubectl access | `kubectl/kubectl-access.sh` | bash script (docker etcd + kube-apiserver; no kind) | not wired into CI yet | No — manual scenario |
@@ -183,7 +187,7 @@ the old→new mapping) is maintained as the migration baseline in
 
 The reusable GHA workflow `e2e-stack.yaml` that owned these caches is
 **retired** (the stack leg moved to the Argo WorkflowTemplate on the
-persistent e2e environment, which pulls through the Harbor proxy-cache —
+persistent e2e environment, which pulls exact upstream GHCR artifacts directly —
 no image tars, no GHA cache keys). The notes below are kept as historical
 reference for the local kind loop; `stack/testdata/images.txt` still pins
 the images/versions the local suite uses.

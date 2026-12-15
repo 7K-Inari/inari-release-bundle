@@ -1,7 +1,6 @@
 # inari-e2e-server — control-plane API for the e2e environment (wave 3).
-# Chart from this repo's working tree; image pulled through the Harbor
-# ghcr-proxy pull-through cache (hard rule 7: pull-blocking on that project
-# stays OFF — e2e deploys unscanned edge/old images for upgrade tests).
+# Chart from this repo's working tree; image pulled directly from the exact
+# upstream GHCR tag@digest selected by the immutable candidate.
 #
 # Baseline is the NON-HA app trim (1 server replica, memory cache, no
 # kubeproxy). NATS stays 3-node with R=3 streams in every mode: repeatedly
@@ -36,7 +35,7 @@ spec:
         valuesObject:
           replicaCount: 1
           image:
-            repository: harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-server
+            repository: ghcr.io/7k-inari/inari-server
             # Immutable bootstrap only. env-prep always replaces this with the
             # candidate tag@digest and verifies the live image ID.
             tag: "4.1.5@sha256:c73ffbfcbd2b65568eef3d60324783e76499aa0c038ba9c6e3b88002af9919b2"
@@ -82,7 +81,7 @@ spec:
             - name: INARI_AGENT_GATEWAY_ADDRESS
               value: "https://inari-e2e-gw.7kgroup.org"
             - name: INARI_AGENT_IMAGE_REPO
-              value: "harbor.7kgroup.org/ghcr-proxy/7k-inari/inari-agent"
+              value: "ghcr.io/7k-inari/inari-agent"
             # Filesystem git provider + in-cluster git service (wave 1 app
             # inari-e2e-git-service): the server writes real bare repos into
             # the shared RWX PVC; suites clone them via E2E_GIT_URL.

@@ -160,7 +160,6 @@ check "HA resets agent arguments declaratively" agent_args_reset scripts/e2e/sta
 check "agent ensure resets leader arguments before Helm" agent_args_reset gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "agent ensure restores replicas after interrupted HA" grep -Fq '{"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","args":' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "HA traffic sampler wait covers HTTP latency" grep -Fq '10*time.Minute, 3*time.Second' scripts/e2e/stack/suite/disruption.go
-check "Harbor scan budget covers cold Trivy scans" grep -Fq 'ScanTimeout: 30 * time.Minute' scripts/e2e/scan/main.go
 check "seed converges the Keycloak plan-limits attribute" grep -q 'EnsureOrganizationPlanLimits' scripts/e2e/seed/main.go
 check "chart lint accepts release-please comment spacing" grep -q 'lint-conf: lintconf.yaml' ct.yaml
 check "chart lint keeps release-please version markers valid" grep -q 'min-spaces-from-content: 1' lintconf.yaml
@@ -238,6 +237,15 @@ check "upgrade refs are not interpolated into Argo shell tests" not_in '\[ -n "\
 check "previous chart refs require stable tags or full commits" grep -q 'valid_previous_ref' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "promotion receipts revalidate the current RC PR head" grep -q 'requireCurrentRcPullRequest(receipt.rcPullRequest' scripts/rc-candidate.mjs
 check "obsolete upgrade fallback and report importer comments are removed" not_in 'resolve-previous falls back|onExit imports|report \(hard rule' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "active process has no Harbor proxy or scan controls" bash -c '! git grep -i -E "ghcr-proxy|harbor-scan|scan-critical-threshold|HARBOR_ROBOT|harbor\.7kgroup\.org" -- .github/workflows gitops/e2e scripts/e2e docs/e2e docs/release.md'
+check "Harbor scanner process assets are removed" bash -c 'test ! -d scripts/e2e/scan && test ! -e gitops/e2e/argo-workflows/harbor-scanner-secret.yaml'
+check "server and agent active sources use exact upstream GHCR" bash -c 'grep -Fq '"'"'repository: ghcr.io/7k-inari/inari-server'"'"' gitops/e2e/env/inari-server.yaml && grep -Fq '"'"'value: "ghcr.io/7k-inari/inari-agent"'"'"' gitops/e2e/env/inari-server.yaml && grep -Fq '"'"'repository: ghcr.io/7k-inari/inari-ui-bundle'"'"' gitops/e2e/env/inari-console.yaml'
+check "k6 runner uses immutable upstream GHCR digest" grep -Fq 'image: ghcr.io/grafana/k6-operator:runner-v1.7.0@sha256:438608609908bd244420f634634e771e6c180c9c34c3d45e4ae665294889008e' scripts/e2e/load/testrun-template.yaml
+check "env-prep requires cosign without Harbor nodes" grep -qF 'depends: (cosign-verify.Succeeded || cosign-verify.Skipped) && (upgrade-fixture.Succeeded || upgrade-fixture.Skipped) && (upgrade-drill-pause.Succeeded || upgrade-drill-pause.Skipped)' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+check "all non-scan release DAG nodes remain present" bash -c 'for node in resolve cosign-verify env-prep seed chainsaw-verify agent-ensure ginkgo playwright apischema; do grep -Fq "name: $node" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml || exit 1; done'
+check "six digest-pinned cosign verification calls remain mandatory" bash -c 'grep -Fq -- '"'"'-p "cosign-verify=true"'"'"' .github/workflows/e2e-candidate.yaml && for var in SERVER_DIGEST KUBEPROXY_DIGEST CONSOLE_DIGEST AGENT_DIGEST OPENAPI_DIGEST CONTRACT_OPENAPI_DIGEST; do grep -Fq "$var" gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml || exit 1; done'
+check "candidate results retain schema v1 without Harbor fields" bash -c 'grep -Fq '"'"'schemaVersion: 1,'"'"' scripts/rc-candidate.mjs && ! grep -Eq '"'"'harborScan|vulnerabilityEvidence|releaseEligible'"'"' scripts/rc-candidate.mjs'
+check "release process discloses removed vulnerability-scan coverage" grep -Fq 'no vulnerability-scan coverage' docs/release.md
 
 if (( failures > 0 )); then
   echo "$failures E2E RC policy check(s) failed" >&2

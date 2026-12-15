@@ -35,9 +35,6 @@ triage, never for gating decisions on their own:
 - `visual`, `a11y` — Playwright-only visual-regression and axe accessibility
   quality signals (W8). Every spec also carries `@p2`, so these labels select
   ad-hoc runs but never alter gating: both layers are nightly-only.
-- `security` — the Harbor/Trivy image scan gate: a workflow step on the
-  `e2e-stack` template (release mode only), not a Ginkgo/Playwright label —
-  it surfaces as the `security` JUnit testsuite in the run's S3 evidence.
 - Go stack suite phases map to surfaces implicitly by spec file
   (`tenant`, `cluster`, `rbac`, `policy`, `disruption`).
 
@@ -179,7 +176,7 @@ execution history and diagnostics stay in Argo Workflows and S3.
 Every suite leg writes portable JUnit XML and its native diagnostics:
 
 ```
-/artifacts/{ginkgo,playwright,chainsaw,apischema,k6,scan,fuzz}/junit.xml
+/artifacts/{ginkgo,playwright,chainsaw,apischema,k6,fuzz}/junit.xml
 /artifacts/out/junit.xml                    # one chaos-run leg; S3 key includes chaos/<scenario>/
 /artifacts/out/candidate.json               # resolved tags, full commits, versions, and digests
 /artifacts/out/run-outcome.xml              # synthesized result for aborted/early-failed runs
@@ -194,8 +191,8 @@ Every suite leg writes portable JUnit XML and its native diagnostics:
 - Playwright also retains HTML, JSON, screenshots, video, and traces.
 - Schemathesis retains JUnit, VCR, JSON summary, schema/config, and crash/replay
   files under `e2e/<uid>/fuzz/`.
-- k6 emits one plain pass/fail testcase per threshold. The Harbor gate emits
-  the `security` JUnit and full reports at `e2e/<uid>/scan/reports/`.
+- k6 emits one plain pass/fail testcase per threshold. No image vulnerability
+  scan JUnit or report is produced; cosign/provenance evidence remains required.
 - Chaos emits `chaos.<scenario>` JUnit plus raw results and browser/domain
   evidence under `e2e/<uid>/chaos/<scenario>/`.
 - Full JUnit, including skipped tests, remains unchanged in S3. Any future

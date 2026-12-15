@@ -33,84 +33,20 @@ primary-failover experiment valid; wait for all three replicas/backfill to be
 healthy before running it. This is an e2e-only topology change, not a chart
 default or live-instance change.
 
-## Image pull path — Harbor `ghcr-proxy`
+## Image and artifact pull path — upstream GHCR
 
-All `ghcr.io/7k-inari/*` images are pulled through the public Harbor
-proxy-cache project **`ghcr-proxy`** on `harbor.7kgroup.org` (upstream
-`https://ghcr.io`, no upstream credentials — the org's packages are public).
-**Hard rule 7: pull-blocking ("prevent pulling vulnerable images") stays
-OFF on this project** — e2e deliberately deploys unscanned edge/old images
-for upgrade tests; enforcement lives in the workflow scan gate (W6), never
-in the pull path.
+All first-party images and OCI artifacts come directly from their existing
+upstream `ghcr.io/7k-inari/*` repositories. Candidate resolution supplies the
+exact stable source commit, tag, and immutable digest for every component;
+env-prep and agent installation preserve those identities, including both
+platform children. The k6 runner likewise uses its exact upstream GHCR
+`tag@digest`. No proxy-cache repository or scan credential is required.
 
-## Harbor scan gate (W6)
-
-Release-mode runs (`mode=release`) scan exactly the candidate image set
-(hard rule 5) with Trivy via the Harbor API before any deploy: the
-`harbor-scan-gate` DAG leg runs parallel with `cosign-verify` and blocks
-`env-prep`. All Harbor traffic stays on **in-cluster service DNS**
-(`harbor-core.harbor.svc.cluster.local` — API, `/v2/` proxy, and
-`/service/token`; live-verified 2026-11-07) — the release gate never depends
-on the public gateway/DNS/TLS path. Per image (`inari-server`,
-`inari-ui-bundle`, `inari-agent` in `ghcr-proxy`) the driver
-([`scripts/e2e/scan/`](../../scripts/e2e/scan/)):
-
-1. **Resolves the tag through the proxy cache to its scannable digests** —
-   multi-arch indexes are scanned **per platform sub-manifest** (attestations
-   skipped): Harbor registers pushed sub-manifests promptly, while index/tag
-   registration is async and racy (up to ~7 min wait on children; verified
-   against Harbor v2.15.4 source + live). The index's CVE content is the
-   union of its platform manifests — same signal, deterministic timing.
-2. **Registers + scans each digest**: pull the sub-manifest through the
-   proxy, kick blob caching (1-byte range GETs), poll artifact registration,
-   then explicit `POST .../artifacts/<digest>/scan` and poll
-   `?with_scan_overview=true` until `scan_status=Success` — asynchronous; a
-   prior scan is never trusted (scan-on-push latency races).
-   `Error`/`Stopped` gets exactly one retrigger.
-3. **Archives the full reports** (`additions/vulnerabilities`, per platform)
-   in the Garage bucket at `e2e/<workflow-uid>/scan/reports/`.
-4. **Fails the run** when the aggregate Critical count exceeds the workflow
-   parameter `scan-critical-threshold` (default `0`; `-1` force-fails every
-   image — the live self-check of the `>threshold` verdict path), and always
-   writes the synthetic **`security` JUnit** (`e2e/<uid>/scan/junit.xml` →
-   the run's S3 evidence, including on failure — hard rule 8/10).
-
-Scan API errors fail the gate, including HTTP 400 scanner refusals. The
-console bundle is scanned like the other candidate images; there is no
-per-artifact exemption for scanner refusals.
-
-Policies that live in **Harbor, never in scripts**: CVE allowlists (project
-`ghcr-proxy` → CVE Allowlist), scan-on-push, the daily re-scan schedule. The
-gate reads Harbor's own severity summary, so Harbor-side allowlisting is the
-single exemption knob. Complements cosign (provenance), never replaces it.
-
-### Prerequisites (one-time owner actions)
-
-1. **Robot account** — Harbor UI → project `ghcr-proxy` → Robot Accounts →
-   `e2e-scan-gate`, no expiration, least privilege: **Pull Repository, List
-   Repository, Read Repository (Artifact), Create Scan** (the existing Vault
-   `harbor/robot` is pull-only and stays untouched).
-2. **Vault** — `vault kv put secret/inari-e2e/harbor-robot
-   username='robot$ghcr-proxy+e2e-scan-gate' token='<token>'`. Synced by
-   `argo-workflows/harbor-scanner-secret.yaml` (ESO, hourly; force via a
-   `force-sync` annotation on the ExternalSecret). A missing secret fails the
-   release run loud (config-error JUnit) — it never silently skips.
-3. **Scan-on-push** — project `ghcr-proxy` → Configuration → enable
-   "Automatically scan images on push" (`auto_scan`). Runtime DB config, not
-   GitOps-able.
-4. **Daily re-scan** — Administration → Interrogation Services →
-   Vulnerability → schedule "Scan all" **Daily** (`scan_all_policy`) so
-   cached artifacts pick up newly published CVEs between releases.
-
-### Troubleshooting
-
-| Symptom | Likely cause |
-|---|---|
-| `401`/`403` on the API calls | robot scopes — needs Create Scan + read/pull on `ghcr-proxy`; check Vault entry vs Harbor robot after rotation (ESO refresh/force-sync) |
-| `not registered in the ghcr proxy before the deadline` | the proxy never registered the digest — the tag may not exist upstream on `ghcr.io`, or Harbor's background push is wedged (core logs) |
-| persistent `scan ended in status "Error"` | Trivy scanner broken — usually vulnerability-DB egress from the cluster |
-| release run fails with `scan-gate-configuration` | prerequisite 2 not done / ESO not synced |
-| slow first scan of a large image | normal — platforms scan concurrently per image; the leg allows up to 10 min per image (`activeDeadlineSeconds: 2400` overall) |
+Cosign remains mandatory for server, kubeproxy, runtime OpenAPI, independent
+contract OpenAPI, agent, and UI bundle using their exact digests. The release
+process no longer performs image vulnerability scanning: **no
+vulnerability-scan coverage remains in this workflow**, and no scan JUnit or
+report is emitted. Historical evidence remains retained and is not rewritten.
 
 ## Git service (replaces the kind hostPath coupling)
 
@@ -141,14 +77,7 @@ choice.
    Caveat: the server hardcodes the `inari/clusters/` prefix, shared with
    the live instance — isolation rests on UUID cluster IDs (accepted,
    architecture plan risk R2 equivalent).
-4. **Harbor project `ghcr-proxy`** — public proxy-cache, upstream
-   `https://ghcr.io`, no upstream credentials, pull-blocking OFF. Requires
-   a Harbor admin credential (Vault `harbor/app`); without the project the
-   e2e image values ImagePullBackOff.
-5. **Harbor scan-gate robot** (release gate only — runs without it fail loud
-   at the scan leg): see §Harbor scan gate → Prerequisites (robot account +
-   Vault `inari-e2e/harbor-robot` + scan-on-push + daily re-scan).
-6. **GitHub credentials** — use the existing GitHub App installation scoped to
+4. **GitHub credentials** — use the existing GitHub App installation scoped to
    this repository with metadata read, contents read/write, pull-requests
    read/write, and issues read/write. Configure Actions variable
    `RELEASE_PLEASE_APP_ID` and secret `RELEASE_PLEASE_APP_PRIVATE_KEY`; the
@@ -157,12 +86,12 @@ choice.
    configure `ARGO_TOKEN` as the full Bearer header for the namespace-scoped
    `e2e-submitter` identity. No external evidence service credentials are
    required.
-7. **HA template fixture** — the public, immutable GHCR packages
+5. **HA template fixture** — the public, immutable GHCR packages
    `e2e-templates/go-service` and `e2e-templates/index` back the real HA
    scaffold-recovery probe. They are unsigned development-only fixtures, not
    production catalog content. Refresh them through `e2e-template-fixture.yml`
    and pin the new index digest as described in `scripts/e2e/template-fixture/README.md`.
-8. **CNPG backup Garage + Vault (manual reset proof only)** — create a dedicated
+6. **CNPG backup Garage + Vault (manual reset proof only)** — create a dedicated
    Garage bucket and a key with read/write on only that bucket (`owner=false`),
    then `vault kv put secret/inari-e2e/cnpg-backup access-key-id='<id>'
    secret-access-key='<secret>'`. Do not reuse `argo-workflows-s3-credentials`.
@@ -209,8 +138,8 @@ file; `E2E_SEEDED=true` gates every suite leg (contract §1.1).
 3. `curl https://auth-e2e.7kgroup.org/realms/inari/.well-known/openid-configuration`
    → 200 with `issuer` == `https://auth-e2e.7kgroup.org/realms/inari`,
    from a runner pod (W3) or any in-namespace pod.
-4. Pods run `harbor.7kgroup.org/ghcr-proxy/…` images; pulling a
-   not-yet-cached tag through the proxy returns 200 (pull-through works).
+4. Pods run the selected upstream GHCR `tag@digest` images, and live image IDs
+   match the candidate's locked digests.
 5. `dig +short inari-e2e.7kgroup.org` returns the origin IP, not
    Cloudflare (grey-cloud confirmed).
 6. `git ls-remote git://git-service.inari-e2e.svc:9418/` reachable from a
@@ -225,9 +154,8 @@ lives in 7k-app-of-apps (W1).
 
 | File | Contents |
 |---|---|
-| `workflowtemplate-e2e-stack.yaml` | The one parameter-driven workflow: validate immutable candidate → digest cosign + release Harbor scan → optional explicit previous-stable upgrade → digest-pinned env-prep → seed → agent-ensure → Ginkgo/Playwright/API-schema/fuzz/k6/chaos legs. onExit archives candidate JSON, run-outcome JUnit, suite JUnit, and manifest to S3 |
+| `workflowtemplate-e2e-stack.yaml` | The one parameter-driven workflow: validate immutable candidate → direct-GHCR digest cosign → optional explicit previous-stable upgrade → digest-pinned env-prep → seed → agent-ensure → Ginkgo/Playwright/API-schema/fuzz/k6/chaos legs. onExit archives candidate JSON, run-outcome JUnit, suite JUnit, and manifest to S3 |
 | `.github/workflows/e2e-candidate.yaml` | Shared GitHub resolver/submitter used by Release PR, nightly, weekly, and dispatch-only upgrade callers; Argo executes the exact supplied candidate |
-| `harbor-scanner-secret.yaml` | ESO ExternalSecret syncing the Harbor scan-gate robot credentials (Vault `inari-e2e/harbor-robot`); the scan gate fails LOUD until the owner provisions it — a release gate never silently skips (§Harbor scan gate) |
 | `workflowtemplate-e2e-janitor.yaml` + `cronworkflow-janitor.yaml` | Reap `e2e-*` orgs older than retention-days (contract invariant 6), skipping `e2e-org` + active runs; every 6h. Two identities: requests as dev-admin, approves as **e2e-ops** (lifecycle approvals are never self-decidable) |
 | `.github/workflows/e2e-nightly.yaml` | 03:17 UTC full surface incl. quarantined, RC bundle charts with signed stable components, env-wide HA flip, and digest-pinned tunnel scenario |
 | `.github/workflows/e2e-weekly.yaml` | Saturday 02:17 UTC `mode=weekly`, `weekly-suite=load` by default. Chaos activation gates are unchanged; load and chaos never become PR gates |
