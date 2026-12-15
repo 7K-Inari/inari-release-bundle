@@ -21,7 +21,11 @@ artifacts, signature failures, digest mismatches, or a missing
 `https://${E2E_BASE_DOMAIN}`.
 
 `run.sh` obtains a dev-admin direct-grant token with Python stdlib, ensures the
-run-owned tenant once, then invokes `st run`. The `keycloak_auth` provider
+run-owned tenant once, and supplies the missing-only OSS `{"allFeatures":true}`
+Keycloak plan document used by the explicitly configured plan provider. Existing
+plans are authoritative and preserved. The workflow injects
+`SEED_KC_ADMIN_CLIENT_SECRET` from `inari-keycloak-admin`; no credential values
+are logged. The runner then invokes `st run`. The `keycloak_auth` provider
 refreshes that short-lived token every four minutes and on a 401 response, so
 coverage does not degrade into authentication warnings during the 20-minute
 window. No static `Authorization` header is configured: Schemathesis applies

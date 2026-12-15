@@ -144,9 +144,9 @@ class WorkflowContract(unittest.TestCase):
         )
         self.assertIn("  activeDeadlineSeconds: 10800\n", self.workflow)
 
-    def test_spec_tag_matches_the_deployed_server_without_fallback(self) -> None:
+    def test_spec_uses_the_locked_digest_without_fallback(self) -> None:
         self.assertIn(
-            "ghcr.io/7k-inari/inari-server-openapi:{{workflow.parameters.server-image}}",
+            "ghcr.io/7k-inari/inari-server-openapi@{{workflow.parameters.openapi-digest}}",
             self.workflow,
         )
         self.assertNotIn("inari-server-openapi:edge", self.workflow)
