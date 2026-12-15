@@ -18,6 +18,30 @@ on:
         type: string
         default: ""
         description: Full bundle PR head commit; empty selects a published matching bundle RC
+      bundle-tag:
+        type: string
+        default: ""
+        description: Optional exact published RC tag; manual callers only
+      manual-debug:
+        type: boolean
+        default: false
+        description: Dedicated workflow_dispatch manual/debug path; never a release input
+      override-bundle:
+        type: string
+        default: ""
+        description: Grouped manual overrides; required because workflow_dispatch permits at most 10 inputs
+      server-override:
+        type: string
+        default: ""
+      agent-override:
+        type: string
+        default: ""
+      console-override:
+        type: string
+        default: ""
+      debug-reason:
+        type: string
+        default: ""
       lock-path:
         type: string
         default: rc-candidate.lock.json
@@ -77,7 +101,7 @@ jobs:
     outputs:
       active: ${{ steps.check.outputs.active }}
     steps:
-      - if: inputs.mode == 'nightly' || inputs.mode == 'weekly' || inputs.mode == 'upgrade'
+      - if: (inputs.mode == 'nightly' || inputs.mode == 'weekly' || inputs.mode == 'upgrade') && !inputs.manual-debug
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
@@ -86,12 +110,13 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           CHANNEL: ${{ inputs.channel }}
+          MANUAL_DEBUG: ${{ inputs.manual-debug }}
         run: |
           set -euo pipefail
           active=true
           case "$MODE" in
             nightly|weekly|upgrade)
-              if [ "$CHANNEL" = rc ] && ! jq -e '.prerelease == true' release-please-config.json >/dev/null; then
+              if [ "$MANUAL_DEBUG" != true ] && [ "$CHANNEL" = rc ] && ! jq -e '.prerelease == true' release-please-config.json >/dev/null; then
                 active=false
                 echo "RC channel inactive; skipping scheduled candidate resolution and Argo"
               fi
@@ -105,6 +130,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       candidate-id: ${{ steps.candidate.outputs.candidate-id }}
+      component-channel: ${{ steps.candidate.outputs.component-channel }}
       candidate-json: ${{ steps.candidate.outputs.candidate-json }}
       candidate-markdown: ${{ steps.candidate.outputs.candidate-markdown }}
       lock-hash: ${{ steps.candidate.outputs.lock-hash }}
@@ -114,23 +140,38 @@ jobs:
       server-tag: ${{ steps.candidate.outputs.server-tag }}
       server-digest: ${{ steps.candidate.outputs.server-digest }}
       kubeproxy-digest: ${{ steps.candidate.outputs.kubeproxy-digest }}
+      kubeproxy-ref: ${{ steps.candidate.outputs.kubeproxy-ref }}
+      kubeproxy-image-tag: ${{ steps.candidate.outputs.kubeproxy-image-tag }}
       openapi-digest: ${{ steps.candidate.outputs.openapi-digest }}
+      openapi-image-tag: ${{ steps.candidate.outputs.openapi-image-tag }}
+      server-image-tag: ${{ steps.candidate.outputs.server-image-tag }}
       agent-version: ${{ steps.candidate.outputs.agent-version }}
       agent-sha: ${{ steps.candidate.outputs.agent-sha }}
       agent-tag: ${{ steps.candidate.outputs.agent-tag }}
       agent-digest: ${{ steps.candidate.outputs.agent-digest }}
+      agent-image-ref: ${{ steps.candidate.outputs.agent-image-ref }}
+      agent-image-tag: ${{ steps.candidate.outputs.agent-image-tag }}
       agent-chart-version: ${{ steps.candidate.outputs.agent-chart-version }}
       agent-chart-digest: ${{ steps.candidate.outputs.agent-chart-digest }}
+      agent-chart-tag: ${{ steps.candidate.outputs.agent-chart-tag }}
       console-version: ${{ steps.candidate.outputs.console-version }}
       console-sha: ${{ steps.candidate.outputs.console-sha }}
       console-tag: ${{ steps.candidate.outputs.console-tag }}
       console-digest: ${{ steps.candidate.outputs.console-digest }}
+      console-image-tag: ${{ steps.candidate.outputs.console-image-tag }}
       contract-openapi-digest: ${{ steps.candidate.outputs.contract-openapi-digest }}
+      contract-openapi-image-tag: ${{ steps.candidate.outputs.contract-openapi-image-tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.bundle-ref || github.ref }}
           fetch-depth: 0
+      - name: Checkout trusted manual resolver control
+        if: inputs.manual-debug
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: control
       - name: Install argo CLI for PR supersession
         if: github.event_name == 'pull_request'
         run: |
@@ -191,19 +232,63 @@ jobs:
         id: candidate
         env:
           CHANNEL: ${{ inputs.channel }}
+          MODE: ${{ inputs.mode }}
           BUNDLE_REF: ${{ inputs.bundle-ref }}
+          BUNDLE_TAG: ${{ inputs.bundle-tag }}
           LOCK_PATH: ${{ inputs.lock-path }}
           PROMOTION_RECEIPT: ${{ inputs.promotion-receipt }}
+          MANUAL_DEBUG: ${{ inputs.manual-debug }}
+          OVERRIDE_BUNDLE: ${{ inputs.override-bundle }}
+          SERVER_OVERRIDE: ${{ inputs.server-override }}
+          AGENT_OVERRIDE: ${{ inputs.agent-override }}
+          CONSOLE_OVERRIDE: ${{ inputs.console-override }}
+          DEBUG_REASON: ${{ inputs.debug-reason }}
+          CONTROL_SHA: ${{ github.sha }}
+          CONTROL_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          INCLUDE_QUARANTINED: ${{ inputs.include-quarantined }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
-          args=(resolve --channel "$CHANNEL" --lock "$LOCK_PATH" --bundle-root "$GITHUB_WORKSPACE" \
+          resolver=(scripts/rc-candidate.sh resolve)
+          if [ "$MANUAL_DEBUG" = true ]; then
+            [ "$EVENT_NAME" = workflow_dispatch ] || { echo "manual debug requires workflow_dispatch" >&2; exit 1; }
+            case "$WORKFLOW_REF" in
+              7K-Inari/inari-release-bundle/.github/workflows/e2e-manual.yaml@*) ;;
+              *) echo "manual debug requires the dedicated e2e-manual caller" >&2; exit 1;;
+            esac
+            [ "$CONTROL_REF" = refs/heads/main ] || { echo "manual resolver control must be on main" >&2; exit 1; }
+            [[ "$CONTROL_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "trusted control SHA must be a full commit" >&2; exit 1; }
+            [[ "$MODE" =~ ^(smoke|nightly)$ ]] || { echo "manual mode must be smoke or nightly" >&2; exit 1; }
+            [[ "$BUNDLE_REF" =~ ^[a-f0-9]{40}$ ]] || { echo "manual bundle-ref must be a full commit" >&2; exit 1; }
+            [ "$CHANNEL" != stable ] || [ "$MODE" != nightly ] || { echo "stable+nightly is invalid" >&2; exit 1; }
+            [ "$MODE" != smoke ] || [ "$INCLUDE_QUARANTINED" = false ] || { echo "smoke never enables quarantined tests" >&2; exit 1; }
+            [ -z "$PROMOTION_RECEIPT" ] || { echo "manual debug cannot use stable promotion evidence" >&2; exit 1; }
+            resolver=("$GITHUB_WORKSPACE/control/scripts/rc-candidate.sh" resolve-manual
+              --mode "$MODE" --control-sha "$CONTROL_SHA" --control-ref "$CONTROL_REF" --event "$EVENT_NAME"
+              --workflow-ref "$WORKFLOW_REF" --include-quarantined "$INCLUDE_QUARANTINED"
+              --cosign-verify true)
+            if [ -n "$OVERRIDE_BUNDLE" ]; then resolver+=(--debug-overrides "$OVERRIDE_BUNDLE"); fi
+            for component in server agent console; do
+              variable="${component^^}_OVERRIDE"
+              if [ -n "${!variable}" ]; then resolver+=("--${component}-override" "${!variable}"); fi
+            done
+            if [ -n "$DEBUG_REASON" ]; then resolver+=(--debug-reason "$DEBUG_REASON"); fi
+          else
+            [ -z "$OVERRIDE_BUNDLE$SERVER_OVERRIDE$AGENT_OVERRIDE$CONSOLE_OVERRIDE$DEBUG_REASON$BUNDLE_TAG" ] \
+              || { echo "debug inputs require the dedicated manual caller" >&2; exit 1; }
+          fi
+          args=(--channel "$CHANNEL" --lock "$LOCK_PATH" --bundle-root "$GITHUB_WORKSPACE" \
             --output candidate.json --summary candidate.md)
           if [ -n "$PROMOTION_RECEIPT" ]; then
             [ "$CHANNEL" = stable ] || { echo "promotion receipt requires stable channel" >&2; exit 1; }
             args+=(--promotion-receipt "$PROMOTION_RECEIPT")
+          fi
+          if [ -n "$BUNDLE_TAG" ]; then
+            args+=(--bundle-tag "$BUNDLE_TAG")
           fi
           if [ -n "$BUNDLE_REF" ]; then
             [[ "$BUNDLE_REF" =~ ^[a-f0-9]{40}$ ]] || { echo "bundle-ref must be a full commit" >&2; exit 1; }
@@ -226,37 +311,56 @@ jobs:
               "$previous_dir/candidate.json")
             args+=(--bundle-ref "$previous_sha" --bundle-tag "$previous_tag")
           fi
-          scripts/rc-candidate.sh "${args[@]}"
+          "${resolver[@]}" "${args[@]}"
           cat candidate.md >> "$GITHUB_STEP_SUMMARY"
           {
             echo "candidate-id=$(jq -r .candidateId candidate.json)"
+            echo "component-channel=$(jq -r .componentChannel candidate.json)"
             echo "lock-hash=$(jq -r .lockHash candidate.json)"
             echo "bundle-sha=$(jq -r .bundle.sourceSha candidate.json)"
             echo "server-version=$(jq -r .server.version candidate.json)"
             echo "server-sha=$(jq -r .server.sourceSha candidate.json)"
-            echo "server-tag=$(jq -r .server.sourceTag candidate.json)"
+            echo "server-tag=$(jq -r '.server.sourceTag // ""' candidate.json)"
             echo "server-digest=$(jq -r .server.imageDigest candidate.json)"
+            echo "server-image-tag=$(jq -er '.server.imageRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "kubeproxy-digest=$(jq -r .server.kubeproxyDigest candidate.json)"
+            echo "kubeproxy-ref=$(jq -r .server.kubeproxyRef candidate.json)"
+            echo "kubeproxy-image-tag=$(jq -er '.server.kubeproxyRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "openapi-digest=$(jq -r .server.openApiDigest candidate.json)"
+            echo "openapi-image-tag=$(jq -er '.server.openApiRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "agent-version=$(jq -r .agent.version candidate.json)"
             echo "agent-sha=$(jq -r .agent.sourceSha candidate.json)"
-            echo "agent-tag=$(jq -r .agent.sourceTag candidate.json)"
+            echo "agent-tag=$(jq -r '.agent.sourceTag // ""' candidate.json)"
             echo "agent-digest=$(jq -r .agent.imageDigest candidate.json)"
+            echo "agent-image-ref=$(jq -r .agent.imageRef candidate.json)"
+            echo "agent-image-tag=$(jq -er '.agent.imageRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "agent-chart-version=$(jq -r .agent.chartVersion candidate.json)"
             echo "agent-chart-digest=$(jq -r .agent.chartDigest candidate.json)"
+            echo "agent-chart-tag=$(jq -er '.agent.chartRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "console-version=$(jq -r .console.version candidate.json)"
             echo "console-sha=$(jq -r .console.sourceSha candidate.json)"
-            echo "console-tag=$(jq -r .console.sourceTag candidate.json)"
+            echo "console-tag=$(jq -r '.console.sourceTag // ""' candidate.json)"
             echo "console-digest=$(jq -r .console.bundleDigest candidate.json)"
+            echo "console-image-tag=$(jq -er '.console.bundleRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "contract-openapi-digest=$(jq -r .console.serverContractOpenApiDigest candidate.json)"
+            echo "contract-openapi-image-tag=$(jq -er '.console.serverContractOpenApiRef | split("@")[0] | split(":")[-1]' candidate.json)"
             echo "candidate-json=$(jq -c . candidate.json)"
             echo "candidate-markdown<<EOF"
             cat candidate.md
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: steps.candidate.outputs.component-channel != 'debug'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ inputs.channel }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            candidate.json
+            candidate.md
+          if-no-files-found: error
+      - if: steps.candidate.outputs.component-channel == 'debug'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: debug-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             candidate.json
             candidate.md
@@ -299,19 +403,26 @@ jobs:
       SERVER_SHA: ${{ needs.resolve.outputs.server-sha }}
       SERVER_TAG: ${{ needs.resolve.outputs.server-tag }}
       SERVER_DIGEST: ${{ needs.resolve.outputs.server-digest }}
+      SERVER_IMAGE_TAG: ${{ needs.resolve.outputs.server-image-tag }}
       KUBEPROXY_DIGEST: ${{ needs.resolve.outputs.kubeproxy-digest }}
+      KUBEPROXY_IMAGE_TAG: ${{ needs.resolve.outputs.kubeproxy-image-tag }}
       OPENAPI_DIGEST: ${{ needs.resolve.outputs.openapi-digest }}
+      OPENAPI_IMAGE_TAG: ${{ needs.resolve.outputs.openapi-image-tag }}
       AGENT_VERSION: ${{ needs.resolve.outputs.agent-version }}
       AGENT_SHA: ${{ needs.resolve.outputs.agent-sha }}
       AGENT_TAG: ${{ needs.resolve.outputs.agent-tag }}
       AGENT_DIGEST: ${{ needs.resolve.outputs.agent-digest }}
+      AGENT_IMAGE_TAG: ${{ needs.resolve.outputs.agent-image-tag }}
       AGENT_CHART_VERSION: ${{ needs.resolve.outputs.agent-chart-version }}
       AGENT_CHART_DIGEST: ${{ needs.resolve.outputs.agent-chart-digest }}
+      AGENT_CHART_TAG: ${{ needs.resolve.outputs.agent-chart-tag }}
       CONSOLE_VERSION: ${{ needs.resolve.outputs.console-version }}
       CONSOLE_SHA: ${{ needs.resolve.outputs.console-sha }}
       CONSOLE_TAG: ${{ needs.resolve.outputs.console-tag }}
       CONSOLE_DIGEST: ${{ needs.resolve.outputs.console-digest }}
+      CONSOLE_IMAGE_TAG: ${{ needs.resolve.outputs.console-image-tag }}
       CONTRACT_OPENAPI_DIGEST: ${{ needs.resolve.outputs.contract-openapi-digest }}
+      CONTRACT_OPENAPI_IMAGE_TAG: ${{ needs.resolve.outputs.contract-openapi-image-tag }}
       UPGRADE_FROM_SERVER_REF: ${{ inputs.upgrade-from-server-ref }}
       UPGRADE_FROM_CONSOLE_REF: ${{ inputs.upgrade-from-console-ref }}
       UPGRADE_FROM_SERVER_IMAGE: ${{ inputs.upgrade-from-server-image }}
@@ -359,19 +470,26 @@ jobs:
             -p "server-src-ref=$SERVER_SHA"
             -p "server-src-tag=$SERVER_TAG"
             -p "server-image-digest=$SERVER_DIGEST"
+            -p "server-image-tag=$SERVER_IMAGE_TAG"
             -p "kubeproxy-image-digest=$KUBEPROXY_DIGEST"
+            -p "kubeproxy-image-tag=$KUBEPROXY_IMAGE_TAG"
             -p "openapi-digest=$OPENAPI_DIGEST"
+            -p "openapi-image-tag=$OPENAPI_IMAGE_TAG"
             -p "contract-openapi-digest=$CONTRACT_OPENAPI_DIGEST"
+            -p "contract-openapi-image-tag=$CONTRACT_OPENAPI_IMAGE_TAG"
             -p "agent-image=$AGENT_VERSION"
             -p "agent-src-ref=$AGENT_SHA"
             -p "agent-src-tag=$AGENT_TAG"
             -p "agent-image-digest=$AGENT_DIGEST"
+            -p "agent-image-tag=$AGENT_IMAGE_TAG"
             -p "agent-chart-version=$AGENT_CHART_VERSION"
             -p "agent-chart-digest=$AGENT_CHART_DIGEST"
+            -p "agent-chart-tag=$AGENT_CHART_TAG"
             -p "console-image=$CONSOLE_VERSION"
             -p "console-src-ref=$CONSOLE_SHA"
             -p "console-src-tag=$CONSOLE_TAG"
             -p "console-image-digest=$CONSOLE_DIGEST"
+            -p "console-image-tag=$CONSOLE_IMAGE_TAG"
             -p "cosign-verify=true"
             -p "include-quarantined=${{ inputs.include-quarantined }}"
             -p "weekly-suite=${{ inputs.weekly-suite }}"
@@ -453,6 +571,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve.outputs.bundle-sha }}
+      - name: Checkout trusted manual result control
+        if: inputs.manual-debug
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: control
       - name: Write immutable candidate result
         id: result
         env:
@@ -464,6 +588,7 @@ jobs:
           RUN_TUNNEL: ${{ inputs.run-tunnel }}
           ARGO_NAME: ${{ needs.submit.outputs.wf-name }}
           ARGO_UID: ${{ needs.submit.outputs.wf-uid }}
+          MANUAL_DEBUG: ${{ inputs.manual-debug }}
         run: |
           set -euo pipefail
           printf '%s\n' "$CANDIDATE_JSON" > candidate.json
@@ -477,14 +602,22 @@ jobs:
             && { [ "$tunnel" = success ] || [ "$tunnel" = skipped ]; }; then
             conclusion=success
           fi
+          resolver=scripts/rc-candidate.sh
+          if [ "$MANUAL_DEBUG" = true ]; then resolver="$GITHUB_WORKSPACE/control/scripts/rc-candidate.sh"; fi
           RESULT_CONCLUSION=$conclusion RESULT_INTEGRATION=$integration \
-            scripts/rc-candidate.sh result --candidate candidate.json --output candidate-result.json
+            "$resolver" result --candidate candidate.json --output candidate-result.json
           jq -r '"### Candidate result", "", "- Conclusion: **\(.conclusion)**", "- Candidate ID: `\(.candidateId)`", "- Lock hash: `\(.lockHash)`", "- Head SHA: `\(.headSha)`", "- Argo workflow: `\(.argo.name)`", "- Argo UID: `\(.argo.uid)`", "- S3 prefix: `\(.argo.s3Prefix)`"' \
             candidate-result.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+        if: always() && needs.resolve.outputs.component-channel != 'debug'
         with:
           name: rc-candidate-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate-result.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && needs.resolve.outputs.component-channel == 'debug'
+        with:
+          name: debug-candidate-result-${{ github.run_id }}-${{ github.run_attempt }}
           path: candidate-result.json
           if-no-files-found: error
 
@@ -518,13 +651,13 @@ jobs:
           curl -sfL -o kubectl https://dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-      - name: Run tunnel against digest-pinned stable component images
+      - name: Run tunnel against candidate-pinned component images
         working-directory: bundle/scripts/e2e/kubectl
         env:
           INARI_SERVER_DIR: ${{ github.workspace }}/inari-server
           INARI_AGENT_DIR: ${{ github.workspace }}/inari-agent
-          KUBEPROXY_SOURCE_IMAGE: ghcr.io/7k-inari/inari-kubeproxy:${{ needs.resolve.outputs.server-version }}@${{ needs.resolve.outputs.kubeproxy-digest }}
-          AGENT_SOURCE_IMAGE: ghcr.io/7k-inari/inari-agent:v${{ needs.resolve.outputs.agent-version }}@${{ needs.resolve.outputs.agent-digest }}
+          KUBEPROXY_SOURCE_IMAGE: ${{ needs.resolve.outputs.kubeproxy-ref }}
+          AGENT_SOURCE_IMAGE: ${{ needs.resolve.outputs.agent-image-ref }}
         run: bash -o pipefail -c './kubectl-tunnel.sh 2>&1 | tee "$GITHUB_WORKSPACE/tunnel-e2e.log"'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

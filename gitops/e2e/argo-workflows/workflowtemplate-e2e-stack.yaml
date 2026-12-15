@@ -114,19 +114,33 @@ spec:
         value: ""
       - name: server-image-digest
         value: ""
+      - name: server-image-tag
+        value: ""
       - name: kubeproxy-image-digest
+        value: ""
+      - name: kubeproxy-image-tag
         value: ""
       - name: openapi-digest
         value: ""
+      - name: openapi-image-tag
+        value: ""
       - name: contract-openapi-digest
+        value: ""
+      - name: contract-openapi-image-tag
         value: ""
       - name: console-image-digest
         value: ""
+      - name: console-image-tag
+        value: ""
       - name: agent-image-digest
+        value: ""
+      - name: agent-image-tag
         value: ""
       - name: agent-chart-version
         value: ""
       - name: agent-chart-digest
+        value: ""
+      - name: agent-chart-tag
         value: ""
       - name: cosign-verify
         value: "true"
@@ -251,10 +265,14 @@ spec:
                   value: "{{workflow.parameters.server-image}}"
                 - name: server-image-digest
                   value: "{{workflow.parameters.server-image-digest}}"
+                - name: server-image-tag
+                  value: "{{workflow.parameters.server-image-tag}}"
                 - name: console-image
                   value: "{{workflow.parameters.console-image}}"
                 - name: console-image-digest
                   value: "{{workflow.parameters.console-image-digest}}"
+                - name: console-image-tag
+                  value: "{{workflow.parameters.console-image-tag}}"
                 - name: ha
                   value: "{{workflow.parameters.ha}}"
           - name: seed
@@ -421,6 +439,26 @@ spec:
             value: "{{workflow.parameters.agent-src-ref}}"
           - name: CONSOLE_SRC_REF
             value: "{{workflow.parameters.console-src-ref}}"
+          - name: SERVER_SRC_TAG
+            value: "{{workflow.parameters.server-src-tag}}"
+          - name: AGENT_SRC_TAG
+            value: "{{workflow.parameters.agent-src-tag}}"
+          - name: CONSOLE_SRC_TAG
+            value: "{{workflow.parameters.console-src-tag}}"
+          - name: SERVER_IMAGE_TAG
+            value: "{{workflow.parameters.server-image-tag}}"
+          - name: KUBEPROXY_IMAGE_TAG
+            value: "{{workflow.parameters.kubeproxy-image-tag}}"
+          - name: OPENAPI_IMAGE_TAG
+            value: "{{workflow.parameters.openapi-image-tag}}"
+          - name: CONTRACT_OPENAPI_IMAGE_TAG
+            value: "{{workflow.parameters.contract-openapi-image-tag}}"
+          - name: CONSOLE_IMAGE_TAG
+            value: "{{workflow.parameters.console-image-tag}}"
+          - name: AGENT_IMAGE_TAG
+            value: "{{workflow.parameters.agent-image-tag}}"
+          - name: AGENT_CHART_TAG
+            value: "{{workflow.parameters.agent-chart-tag}}"
           - name: UPGRADE_FROM_SERVER
             value: "{{workflow.parameters.upgrade-from-server-image}}"
           - name: UPGRADE_FROM_SERVER_IMAGE_DIGEST
@@ -440,39 +478,90 @@ spec:
           [ "$COSIGN" = "true" ] || { echo "all candidate modes require cosign-verify=true" >&2; exit 1; }
           [ -n "$CANDIDATE_ID" ] && [ -n "$CANDIDATE_JSON" ] || { echo "candidate evidence is required" >&2; exit 1; }
           stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          # Only bundle charts have an RC channel. Every component artifact is
-          # an explicit stable release in both RC and stable bundle modes.
-          for version in "$SERVER_IMAGE" "$CONSOLE_IMAGE" "$AGENT_IMAGE"; do
-            echo "$version" | grep -qE "$stable" || { echo "component versions must be stable X.Y.Z (got $version)" >&2; exit 1; }
-          done
+          COMPONENT_CHANNEL=$(printf %s "$CANDIDATE_JSON" | jq -er '.componentChannel')
+          [ "$COMPONENT_CHANNEL" = stable ] || [ "$COMPONENT_CHANNEL" = debug ] \
+            || { echo "component channel must be stable or debug" >&2; exit 1; }
+          if [ "$COMPONENT_CHANNEL" = stable ]; then
+            # Only bundle charts have an RC channel. Every stable component is
+            # an explicit release; this is the unchanged ordinary gate.
+            for version in "$SERVER_IMAGE" "$CONSOLE_IMAGE" "$AGENT_IMAGE"; do
+              echo "$version" | grep -qE "$stable" || { echo "component versions must be stable X.Y.Z (got $version)" >&2; exit 1; }
+            done
+          else
+            [ "$MODE" = smoke ] || [ "$MODE" = nightly ] || { echo "debug candidates permit only smoke/nightly" >&2; exit 1; }
+            [ "$MODE" != smoke ] || [ "$QUAR" = false ] || { echo "debug smoke never enables quarantine" >&2; exit 1; }
+          fi
           for sha in "{{workflow.parameters.charts-ref}}" "$SERVER_SRC_REF" "$AGENT_SRC_REF" "$CONSOLE_SRC_REF"; do
             echo "$sha" | grep -qE '^[a-f0-9]{40}$' || { echo "candidate source refs must be full commits" >&2; exit 1; }
           done
           CANDIDATE_JSON=$(printf %s "$CANDIDATE_JSON" | jq -c \
             '.runContext.argo = {workflowName: "{{workflow.name}}", workflowUid: "{{workflow.uid}}", s3Prefix: "e2e/{{workflow.uid}}/"}')
-          printf %s "$CANDIDATE_JSON" | jq -e \
-            --arg id "$CANDIDATE_ID" \
-            --arg channel "$CHANNEL" --arg stable "$stable" \
-            --arg lockhash "{{workflow.parameters.candidate-lock-hash}}" \
-            --arg bundle "{{workflow.parameters.charts-ref}}" \
-            --arg server "$SERVER_IMAGE" --arg serversha "$SERVER_SRC_REF" \
-            --arg serverdigest "{{workflow.parameters.server-image-digest}}" \
-            --arg agent "$AGENT_IMAGE" --arg agentsha "$AGENT_SRC_REF" \
-            --arg agentdigest "{{workflow.parameters.agent-image-digest}}" \
-            --arg chart "{{workflow.parameters.agent-chart-version}}" \
-            --arg chartdigest "{{workflow.parameters.agent-chart-digest}}" \
-            --arg console "$CONSOLE_IMAGE" --arg consolesha "$CONSOLE_SRC_REF" \
-            --arg consoledigest "{{workflow.parameters.console-image-digest}}" \
-            --arg contractdigest "{{workflow.parameters.contract-openapi-digest}}" \
-            '.candidateId == $id and .channel == $channel and .componentChannel == "stable" and
-             .lockHash == $lockhash and .bundle.sourceSha == $bundle and
-             .server.version == $server and .server.sourceTag == ("v" + $server) and .server.sourceSha == $serversha and .server.imageDigest == $serverdigest and
-             .agent.version == $agent and .agent.sourceTag == ("v" + $agent) and .agent.sourceSha == $agentsha and .agent.imageDigest == $agentdigest and
-             .agent.chartVersion == $chart and .agent.chartDigest == $chartdigest and
-             .console.version == $console and .console.sourceTag == ("v" + $console) and .console.sourceSha == $consolesha and .console.bundleDigest == $consoledigest and
-             (.console.serverContract | test($stable)) and .console.serverContractOpenApiDigest == $contractdigest and
-             (.console.serverContractSourceSha | test("^[a-f0-9]{40}$"))' >/dev/null \
-            || { echo "flattened parameters do not match candidate JSON" >&2; exit 1; }
+          if [ "$COMPONENT_CHANNEL" = stable ]; then
+            printf %s "$CANDIDATE_JSON" | jq -e \
+              --arg id "$CANDIDATE_ID" \
+              --arg channel "$CHANNEL" --arg stable "$stable" \
+              --arg lockhash "{{workflow.parameters.candidate-lock-hash}}" \
+              --arg bundle "{{workflow.parameters.charts-ref}}" \
+              --arg server "$SERVER_IMAGE" --arg serversha "$SERVER_SRC_REF" \
+              --arg serverdigest "{{workflow.parameters.server-image-digest}}" \
+              --arg agent "$AGENT_IMAGE" --arg agentsha "$AGENT_SRC_REF" \
+              --arg agentdigest "{{workflow.parameters.agent-image-digest}}" \
+              --arg chart "{{workflow.parameters.agent-chart-version}}" \
+              --arg chartdigest "{{workflow.parameters.agent-chart-digest}}" \
+              --arg console "$CONSOLE_IMAGE" --arg consolesha "$CONSOLE_SRC_REF" \
+              --arg consoledigest "{{workflow.parameters.console-image-digest}}" \
+              --arg contractdigest "{{workflow.parameters.contract-openapi-digest}}" \
+              '.candidateId == $id and .channel == $channel and .componentChannel == "stable" and
+               .lockHash == $lockhash and .bundle.sourceSha == $bundle and
+               .server.version == $server and .server.sourceTag == ("v" + $server) and .server.sourceSha == $serversha and .server.imageDigest == $serverdigest and
+               .agent.version == $agent and .agent.sourceTag == ("v" + $agent) and .agent.sourceSha == $agentsha and .agent.imageDigest == $agentdigest and
+               .agent.chartVersion == $chart and .agent.chartDigest == $chartdigest and
+               .console.version == $console and .console.sourceTag == ("v" + $console) and .console.sourceSha == $consolesha and .console.bundleDigest == $consoledigest and
+               (.console.serverContract | test($stable)) and .console.serverContractOpenApiDigest == $contractdigest and
+               (.console.serverContractSourceSha | test("^[a-f0-9]{40}$"))' >/dev/null \
+              || { echo "flattened parameters do not match candidate JSON" >&2; exit 1; }
+          else
+            printf %s "$CANDIDATE_JSON" | jq -e \
+              --arg id "$CANDIDATE_ID" --arg channel "$CHANNEL" --arg mode "$MODE" --arg quar "$QUAR" \
+              --arg lockhash "{{workflow.parameters.candidate-lock-hash}}" \
+              --arg bundle "{{workflow.parameters.charts-ref}}" \
+              --arg workflowPrefix "7K-Inari/inari-release-bundle/.github/workflows/e2e-manual.yaml@" \
+              --arg server "$SERVER_IMAGE" --arg serversha "$SERVER_SRC_REF" --arg serversrctag "$SERVER_SRC_TAG" \
+              --arg serverdigest "{{workflow.parameters.server-image-digest}}" --arg serverimagetag "$SERVER_IMAGE_TAG" \
+              --arg kubeproxydigest "{{workflow.parameters.kubeproxy-image-digest}}" --arg kubeproxytag "$KUBEPROXY_IMAGE_TAG" \
+              --arg openapidigest "{{workflow.parameters.openapi-digest}}" --arg openapitag "$OPENAPI_IMAGE_TAG" \
+              --arg agent "$AGENT_IMAGE" --arg agentsha "$AGENT_SRC_REF" --arg agentsrctag "$AGENT_SRC_TAG" \
+              --arg agentdigest "{{workflow.parameters.agent-image-digest}}" --arg agentimagetag "$AGENT_IMAGE_TAG" \
+              --arg chart "{{workflow.parameters.agent-chart-version}}" \
+              --arg chartdigest "{{workflow.parameters.agent-chart-digest}}" --arg charttag "$AGENT_CHART_TAG" \
+              --arg console "$CONSOLE_IMAGE" --arg consolesha "$CONSOLE_SRC_REF" --arg consolesrctag "$CONSOLE_SRC_TAG" \
+              --arg consoledigest "{{workflow.parameters.console-image-digest}}" --arg consoleimagetag "$CONSOLE_IMAGE_TAG" \
+              --arg contractdigest "{{workflow.parameters.contract-openapi-digest}}" --arg contracttag "$CONTRACT_OPENAPI_IMAGE_TAG" \
+              '.candidateId == $id and .channel == $channel and .componentChannel == "debug" and
+               .lockHash == $lockhash and .bundle.sourceSha == $bundle and
+               .runContext.manual == true and .runContext.event == "workflow_dispatch" and
+               (.runContext.workflowRef | startswith($workflowPrefix)) and
+               .runContext.resolverControlRef == "refs/heads/main" and
+               .runContext.mode == $mode and .runContext.includeQuarantined == ($quar == "true") and
+               .runContext.resolverControlSha == .debug.resolverControlSha and
+               (.debug.resolverControlSha | test("^[a-f0-9]{40}$")) and
+               (.debug.baseCandidateId | test("^sha256:[a-f0-9]{64}$")) and .debug.baseCandidateId != .candidateId and
+               .debug.schemaVersion == 1 and
+               (.debug.overriddenComponents | length > 0 and length == (unique | length) and all(. == "server" or . == "agent" or . == "console")) and
+               .server.version == $server and .server.sourceSha == $serversha and (.server.sourceTag // "") == $serversrctag and
+               .server.imageDigest == $serverdigest and .server.imageRef == ("ghcr.io/7k-inari/inari-server:" + $serverimagetag + "@" + $serverdigest) and
+               .server.kubeproxyDigest == $kubeproxydigest and .server.kubeproxyRef == ("ghcr.io/7k-inari/inari-kubeproxy:" + $kubeproxytag + "@" + $kubeproxydigest) and
+               .server.openApiDigest == $openapidigest and .server.openApiRef == ("ghcr.io/7k-inari/inari-server-openapi:" + $openapitag + "@" + $openapidigest) and
+               .agent.version == $agent and .agent.sourceSha == $agentsha and (.agent.sourceTag // "") == $agentsrctag and
+               .agent.imageDigest == $agentdigest and .agent.imageRef == ("ghcr.io/7k-inari/inari-agent:" + $agentimagetag + "@" + $agentdigest) and
+               .agent.chartVersion == $chart and .agent.chartDigest == $chartdigest and .agent.chartRef == ("ghcr.io/7k-inari/charts/inari-agent:" + $charttag + "@" + $chartdigest) and
+               .console.version == $console and .console.sourceSha == $consolesha and (.console.sourceTag // "") == $consolesrctag and
+               .console.bundleDigest == $consoledigest and .console.bundleRef == ("ghcr.io/7k-inari/inari-ui-bundle:" + $consoleimagetag + "@" + $consoledigest) and
+               .console.serverContractOpenApiDigest == $contractdigest and
+               .console.serverContractOpenApiRef == ("ghcr.io/7k-inari/inari-server-openapi:" + $contracttag + "@" + $contractdigest) and
+               (.console.serverContractSourceSha | test("^[a-f0-9]{40}$"))' >/dev/null \
+              || { echo "flattened debug parameters do not match candidate JSON or manual provenance" >&2; exit 1; }
+          fi
           [ "$AGENT_IMAGE" = "{{workflow.parameters.agent-chart-version}}" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
           if [ "$MODE" = release ] || [ "$MODE" = upgrade ]; then
             [ "$QUAR" = "false" ] || { echo "$MODE mode never runs quarantined tests" >&2; exit 1; }
@@ -499,12 +588,19 @@ spec:
             --from-literal=charts-ref="{{workflow.parameters.charts-ref}}" \
             --from-literal=server-image="$SERVER_IMAGE" \
             --from-literal=server-image-digest="{{workflow.parameters.server-image-digest}}" \
+            --from-literal=server-image-tag="$SERVER_IMAGE_TAG" \
+            --from-literal=kubeproxy-image-tag="$KUBEPROXY_IMAGE_TAG" \
+            --from-literal=openapi-image-tag="$OPENAPI_IMAGE_TAG" \
+            --from-literal=contract-openapi-image-tag="$CONTRACT_OPENAPI_IMAGE_TAG" \
             --from-literal=console-image="$CONSOLE_IMAGE" \
             --from-literal=console-image-digest="{{workflow.parameters.console-image-digest}}" \
+            --from-literal=console-image-tag="$CONSOLE_IMAGE_TAG" \
             --from-literal=agent-image="$AGENT_IMAGE" \
             --from-literal=agent-image-digest="{{workflow.parameters.agent-image-digest}}" \
+            --from-literal=agent-image-tag="$AGENT_IMAGE_TAG" \
             --from-literal=agent-chart-version="{{workflow.parameters.agent-chart-version}}" \
             --from-literal=agent-chart-digest="{{workflow.parameters.agent-chart-digest}}" \
+            --from-literal=agent-chart-tag="$AGENT_CHART_TAG" \
             --from-literal=server-src-ref="$SERVER_SRC_REF" \
             --from-literal=agent-src-ref="$AGENT_SRC_REF" \
             --from-literal=console-src-ref="$CONSOLE_SRC_REF" \
@@ -712,8 +808,12 @@ spec:
           - name: server-image
           - name: server-image-digest
             value: ""
+          - name: server-image-tag
+            value: ""
           - name: console-image
           - name: console-image-digest
+            value: ""
+          - name: console-image-tag
             value: ""
           - name: ha
       script:
@@ -732,17 +832,25 @@ spec:
             value: "{{inputs.parameters.server-image}}"
           - name: SERVER_DIGEST
             value: "{{inputs.parameters.server-image-digest}}"
+          - name: SERVER_IMAGE_TAG
+            value: "{{inputs.parameters.server-image-tag}}"
           - name: CONSOLE_IMAGE
             value: "{{inputs.parameters.console-image}}"
           - name: CONSOLE_DIGEST
             value: "{{inputs.parameters.console-image-digest}}"
+          - name: CONSOLE_IMAGE_TAG
+            value: "{{inputs.parameters.console-image-tag}}"
         source: |
           set -eu
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
           echo "$SERVER_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "$STAGE server image digest must be sha256" >&2; exit 1; }
           echo "$CONSOLE_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' || { echo "$STAGE console image digest must be sha256" >&2; exit 1; }
-          SERVER_IMAGE_REF="$SERVER_IMAGE@$SERVER_DIGEST"
-          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE@$CONSOLE_DIGEST"
+          # Stable callers keep their historical version-derived tags. Manual
+          # debug candidates supply the exact frozen tag instead.
+          [ -n "$SERVER_IMAGE_TAG" ] || SERVER_IMAGE_TAG="$SERVER_IMAGE"
+          [ -n "$CONSOLE_IMAGE_TAG" ] || CONSOLE_IMAGE_TAG="$CONSOLE_IMAGE"
+          SERVER_IMAGE_REF="$SERVER_IMAGE_TAG@$SERVER_DIGEST"
+          CONSOLE_IMAGE_REF="$CONSOLE_IMAGE_TAG@$CONSOLE_DIGEST"
           mkdir -p /artifacts/out
 
           # Git refs are JSON-encoded inside patch_app before they are
@@ -1301,6 +1409,8 @@ spec:
             value: "{{workflow.parameters.agent-image}}"
           - name: AGENT_DIGEST
             value: "{{workflow.parameters.agent-image-digest}}"
+          - name: AGENT_IMAGE_TAG
+            value: "{{workflow.parameters.agent-image-tag}}"
           - name: AGENT_CHART_VERSION
             value: "{{workflow.parameters.agent-chart-version}}"
           - name: AGENT_CHART_DIGEST
@@ -1329,7 +1439,8 @@ spec:
           [ -n "$REG_TOKEN" ] || { echo "could not issue a registration token" >&2; exit 1; }
 
           [ "$AGENT_IMAGE" = "$AGENT_CHART_VERSION" ] || { echo "agent image/chart versions differ" >&2; exit 1; }
-          AGENT_TAG="v$AGENT_IMAGE"
+          AGENT_TAG="$AGENT_IMAGE_TAG"
+          [ -n "$AGENT_TAG" ] || AGENT_TAG="v$AGENT_IMAGE"
           echo "$AGENT_CHART_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$' \
             || { echo "agent chart digest must be sha256" >&2; exit 1; }
           token=$(curl -sf "https://ghcr.io/token?scope=repository:7k-inari/charts/inari-agent:pull" | jq -r .token)

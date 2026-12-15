@@ -80,6 +80,7 @@ scripts/e2e/
 | Console UI e2e | `ui/` (Playwright Test) + `lib/ui-proxy.mjs` + `ui/seed/seed-personas.mjs` | `npx playwright test --config playwright.config.ci.ts --grep @p0 --grep-invert @quarantine` in `ui/` | Argo WorkflowTemplate `playwright` tasks (2 shards, every mode except `weekly`) | Yes on release runs (gate), non-blocking otherwise |
 | Golden path (nightly, incl. quarantined Go specs) | `stack/` (Go/Ginkgo suite) | same as the fast leg, but the label filter is `p0\|\|p1\|\|p2` so `Label("quarantine")` specs run | GitHub `.github/workflows/e2e-nightly.yaml` (03:17 UTC or dispatch) → shared resolver → Argo `mode=nightly` | No — nightly only, non-blocking |
 | Console UI e2e (full, incl. quarantine) | `ui/` (Playwright Test) | `npx playwright test --config playwright.config.ci.ts --grep "@p0\|@p1\|@p2"` (includes `@quarantine`, `continue-on-error`) | the same GitHub-scheduled nightly Argo run — single env re-convergence, playwright legs run the full tag set | No — nightly only, non-blocking |
+| Manual immutable debug stack | Existing smoke/nightly suites with an exact immutable base and optional complete server/agent/console debug groups | Trusted-main `rc-candidate.sh resolve-manual` → shared candidate workflow → Argo; exact source/tag/digest/revision proof and mandatory cosign | `.github/workflows/e2e-manual.yaml` dispatch only; `e2e-manual` concurrency plus the shared Argo semaphore | **No — NON-RELEASE / NON-GATING**; no scheduled-nightly, promotion, M0, load, chaos, or restore credit |
 | Console visual + accessibility (W8) | `ui/specs/visual/` (+ committed container-locked snapshots) and `ui/specs/a11y/` | targeted: `npx playwright test --grep "@visual\|@a11y"` in `ui/`; normal runs use the existing priority filters | the existing two `playwright` shards select both `@p2` layers in `mode=nightly`; no new workflow leg | No — `@p2` keeps both layers out of release, upgrade, and smoke gates |
 | Upgrade path (previous stable → candidate) | reuses `stack/` + `ui/` gate selections on the upgraded env; the leg itself lives in `gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml` (`mode=upgrade`: resolve-previous → env-prep-previous → fixture → candidate env-prep → suites → upgrade-assert) | Argo workflow on the live env; Ginkgo `(p0\|\|smoke)&&!quarantine` + Playwright `--grep "@p0\|@smoke" --grep-invert @quarantine` + fixture-survival JUnit | `.github/workflows/e2e-upgrade.yaml` (dispatch-only with an explicit previous-stable baseline); drill runbook in `gitops/e2e/README.md` | No — non-gating; release-gating flip is a follow-up after ~2 weeks stable |
 | Load suite (W7) | `load/` (k6 scenarios: permissions-cache, login-storm, provisioning-outbox — flat layout, vendored k6-summary; see `load/README.md`) + the `k6-run` legs in the e2e-stack WorkflowTemplate (`mode=weekly`) | k6-operator TestRuns on the e2e env (direct `ghcr.io/grafana/k6-operator:runner-v1.7.0@sha256:438608609908bd244420f634634e771e6c180c9c34c3d45e4ae665294889008e` runner); locally any `k6 run` with the contract env vars | `.github/workflows/e2e-weekly.yaml` — Saturday 02:17 UTC or dispatch, resolving the selected RC before Argo submission | **No — never in PR or release gates** (hard rule 6); threshold breaches fail the weekly run (k6 nonzero exit) and are archived in S3 |
@@ -96,6 +97,7 @@ release-e2e.yaml       (same-repo release-please PR opened/synchronize:
 e2e-nightly.yaml      (03:17 UTC, non-blocking, full RC surface + tunnel)
 e2e-weekly.yaml       (Saturday 02:17 UTC, non-blocking RC load/optional chaos)
 e2e-upgrade.yaml      (dispatch-only RC candidate + explicit stable baseline)
+e2e-manual.yaml       (dispatch-only exact base + optional immutable debug overrides)
         │
         └─ e2e-candidate.yaml: resolve once → candidate.json + summary →
            source-SHA integration/tunnel → Argo submit/wait → PR result
@@ -112,7 +114,10 @@ A Release PR update cancels its older GitHub run and stops older same-PR Argo
 submissions. Scheduled runs select only the highest published bundle RC that
 matches the reviewed stable-component lock; before one exists they fail red and
 non-blocking rather than selecting a stable bundle. Reruns reuse and revalidate
-the first attempt's recorded bundle tag.
+the first attempt's recorded bundle tag. Manual debug runs instead require an
+explicit bundle commit and use trusted resolver code from the manual caller SHA
+on main. Their overridden component tags are frozen by digest before Argo and
+are never re-resolved during env-prep, agent installation, or tunnel execution.
 
 Artifacts live in the Garage S3 bucket (`argo-workflows-artifacts`,
 `e2e/<workflow-uid>/...`) with bucket-lifecycle retention. Candidate JSON is

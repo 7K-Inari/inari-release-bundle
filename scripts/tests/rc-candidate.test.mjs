@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,8 +13,10 @@ import {
   normalizeChartLock,
   removeTempTree,
   resolveCandidate,
+  resolveManualCandidate,
   updateChartAnnotations,
   validateVersion,
+  verifyArtifactMetadata,
 } from "../rc-candidate.mjs";
 
 const SHA = {
@@ -118,6 +121,7 @@ function makeIo(lock = makeLock(), overrides = {}) {
     const version = chartText.match(/^version:\s*([^\s#]+)/m)[1];
     refs.set(`ghcr.io/7k-inari/charts/${name}:${version}`, digest("7"));
   }
+  for (const [tag, sha] of Object.entries(overrides.sourceTags || {})) tags.set(tag, sha);
   const sourceSha = (tag) => {
     if (overrides.sourceSha) return overrides.sourceSha;
     const sha = tags.get(tag);
@@ -144,14 +148,20 @@ function makeIo(lock = makeLock(), overrides = {}) {
       if (!value) throw new Error(`missing fake artifact ${ref}`);
       return value;
     },
+    async verifyArtifactSource({ ref, sourceSha }) {
+      overrides.sourceBindings?.push({ ref, sourceSha });
+      if (overrides.sourceBindingAllMissing || overrides.sourceBindingMissing?.includes(ref)) {
+        throw new Error(`missing fake source binding for ${ref}`);
+      }
+    },
     async readBundle(ref, path) {
       if (overrides.readBundle) return overrides.readBundle(ref, path);
       const value = annotatedFiles[path];
       if (value === undefined) throw new Error(`missing fake bundle file ${ref}:${path}`);
       return value;
     },
-    async readUiPackage(_sha) {
-      return { inariServerSpecVersion: overrides.uiContract ?? "4.1.0" };
+    async readUiPackage(sha) {
+      return { inariServerSpecVersion: overrides.uiContractBySha?.[sha] ?? overrides.uiContract ?? "4.1.0" };
     },
     async packageChart(_ref, path) {
       return `package:${path}`;
@@ -159,11 +169,11 @@ function makeIo(lock = makeLock(), overrides = {}) {
     async packageNormalizedChart(_ref, path) {
       return overrides.contentDigestByPath?.[path] || `content:${path}`;
     },
-    async verifyConsoleContract() {
-      if (overrides.contractDrift) throw new Error("snapshot drift");
+    async verifyConsoleContract(selection) {
+      if (overrides.contractDrift || overrides.contractDriftBySha?.[selection.sourceSha]) throw new Error("snapshot drift");
     },
-    async readAgentChart(_ref) {
-      return overrides.agentChart || {
+    async readAgentChart(ref) {
+      return overrides.agentChartByRef?.[ref] || overrides.agentChart || {
         version: lock.agent.chartVersion,
         appVersion: `v${lock.agent.version}`,
       };
@@ -221,6 +231,100 @@ function makePromotionIo(candidate, result, lock, overrides = {}) {
       return base.readBundle(ref, path);
     },
   };
+}
+
+const DEBUG_SHA = {
+  server: "1".repeat(40),
+  agent: "2".repeat(40),
+  console: "3".repeat(40),
+  contract: "4".repeat(40),
+  control: "5".repeat(40),
+};
+
+function debugComponents() {
+  return {
+    server: {
+      version: "4.3.0-debug.1",
+      sourceSha: DEBUG_SHA.server,
+      sourceTag: "debug/server",
+      imageRef: `ghcr.io/7k-inari/inari-server:edge@${digest("a")}`,
+      kubeproxyRef: `ghcr.io/7k-inari/inari-kubeproxy:debug-server@${digest("b")}`,
+      openApiRef: `ghcr.io/7k-inari/inari-server-openapi:debug-server@${digest("c")}`,
+    },
+    agent: {
+      version: "0.8.0-debug.1",
+      sourceSha: DEBUG_SHA.agent,
+      sourceTag: "debug/agent",
+      chartVersion: "0.8.0-debug.1",
+      imageRef: `ghcr.io/7k-inari/inari-agent:v0.8.0-debug.1@${digest("d")}`,
+      chartRef: `ghcr.io/7k-inari/charts/inari-agent:0.8.0-debug.1@${digest("e")}`,
+    },
+    console: {
+      version: "2.9.0-debug.1",
+      sourceSha: DEBUG_SHA.console,
+      sourceTag: "debug/console",
+      imageRef: `ghcr.io/7k-inari/inari-ui-bundle:edge@${digest("f")}`,
+      serverContractVersion: "4.2.0-debug.1",
+      serverContractSourceSha: DEBUG_SHA.contract,
+      serverContractSourceTag: "debug/contract",
+      serverContractOpenApiRef: `ghcr.io/7k-inari/inari-server-openapi:debug-contract@${digest("9")}`,
+    },
+  };
+}
+
+function manualInput(components = debugComponents(), overrides = {}) {
+  const input = {
+    channel: "rc",
+    lock: makeLock(),
+    bundleRef: SHA.bundle,
+    mode: "nightly",
+    event: "workflow_dispatch",
+    workflowRef: "7K-Inari/inari-release-bundle/.github/workflows/e2e-manual.yaml@refs/heads/main",
+    controlSha: DEBUG_SHA.control,
+    controlRef: "refs/heads/main",
+    cosignVerify: true,
+    includeQuarantined: true,
+    debugReason: "validate an immutable temporary component set",
+    runContext: { runId: "99", runAttempt: "1" },
+  };
+  for (const name of ["server", "agent", "console"]) {
+    if (components[name]) input[`${name}Override`] = JSON.stringify(components[name]);
+  }
+  return { ...input, ...overrides };
+}
+
+function manualIo(lock, components, overrides = {}) {
+  const digestByRef = {};
+  const sourceTags = {
+    "debug/server": DEBUG_SHA.server,
+    "debug/agent": DEBUG_SHA.agent,
+    "debug/console": DEBUG_SHA.console,
+    "debug/contract": DEBUG_SHA.contract,
+  };
+  const agentChartByRef = {};
+  for (const component of Object.values(components)) {
+    for (const [key, value] of Object.entries(component)) {
+      if (!key.endsWith("Ref") || typeof value !== "string" || !value.includes("@")) continue;
+      const [tagRef, expected] = value.split("@");
+      digestByRef[tagRef] = expected;
+    }
+  }
+  if (components.agent?.imageRef && components.agent?.chartRef) {
+    agentChartByRef[components.agent.chartRef] = {
+      version: components.agent.chartVersion,
+      appVersion: components.agent.imageRef.slice(components.agent.imageRef.indexOf(":") + 1, components.agent.imageRef.indexOf("@")),
+    };
+  }
+  return makeIo(lock, {
+    ...overrides,
+    digestByRef: { ...digestByRef, ...overrides.digestByRef },
+    sourceTags: { ...sourceTags, ...overrides.sourceTags },
+    agentChartByRef: { ...agentChartByRef, ...overrides.agentChartByRef },
+    uiContractBySha: {
+      [DEBUG_SHA.console]: components.console?.serverContractVersion || "4.2.0-debug.1",
+      ...overrides.uiContractBySha,
+    },
+  });
 }
 
 describe("strict release versions", () => {
@@ -730,6 +834,350 @@ describe("scheduled and stable selection", () => {
 
   it("does not allow scheduled stable fallback", async () => {
     await assert.rejects(resolveCandidate({ channel: "stable" }, makeIo(makeLock(), { channel: "stable" })), /explicit bundleRef/);
+  });
+});
+
+describe("manual immutable debug candidates", () => {
+  it("requires exact OCI source/revision metadata", () => {
+    const base = {
+      ref: `ghcr.io/7k-inari/inari-server:edge@${digest("a")}`,
+      sourceRepository: "https://github.com/7K-Inari/inari-server.git",
+      sourceSha: DEBUG_SHA.server,
+    };
+    assert.equal(verifyArtifactMetadata({
+      ...base,
+      manifest: { annotations: { "org.opencontainers.image.revision": DEBUG_SHA.server } },
+    }), true);
+    assert.equal(verifyArtifactMetadata({
+      ...base,
+      manifest: {},
+      config: {
+        config: {
+          Labels: {
+            "org.opencontainers.image.revision": DEBUG_SHA.server,
+            "org.opencontainers.image.source": "https://github.com/7K-Inari/inari-server",
+          },
+        },
+      },
+    }), true);
+    assert.throws(() => verifyArtifactMetadata({ ...base, manifest: {} }), /no OCI revision/);
+    assert.throws(() => verifyArtifactMetadata({
+      ...base,
+      manifest: { annotations: { "org.opencontainers.image.revision": DEBUG_SHA.server } },
+      config: { config: { Labels: { "org.opencontainers.image.revision": "9".repeat(40) } } },
+    }), /no OCI revision/);
+    assert.throws(() => verifyArtifactMetadata({
+      ...base,
+      manifest: { annotations: {
+        "org.opencontainers.image.revision": DEBUG_SHA.server,
+        "org.opencontainers.image.source": "https://github.com/example/other",
+      } },
+    }), /source metadata does not match/);
+  });
+
+  it("keeps a manual base candidate stable and non-gating without overrides", async () => {
+    const lock = makeLock();
+    const candidate = await resolveManualCandidate(
+      manualInput({}, { debugReason: "" }),
+      manualIo(lock, {}),
+    );
+    const ordinary = await resolveCandidate(
+      { channel: "rc", lock, bundleRef: SHA.bundle },
+      makeIo(lock),
+    );
+    assert.equal(candidate.componentChannel, "stable");
+    assert.equal(candidate.candidateId, ordinary.candidateId);
+    assert.equal(candidate.runContext.manual, true);
+    assert.equal(candidate.runContext.resolverControlSha, DEBUG_SHA.control);
+    assert.match(candidateMarkdown(candidate), /NON-RELEASE \/ NON-GATING/);
+  });
+
+  it("freezes every full override and retains deterministic debug identity", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    const sourceBindings = [];
+    const input = manualInput(components, { runContext: { runId: "99", runAttempt: "1" } });
+    const first = await resolveManualCandidate(input, manualIo(lock, components, { sourceBindings }));
+    const rerun = await resolveManualCandidate(
+      { ...input, runContext: { runId: "99", runAttempt: "2" } },
+      manualIo(lock, components),
+    );
+    assert.equal(first.componentChannel, "debug");
+    assert.equal(first.debug.baseCandidateId.startsWith("sha256:"), true);
+    assert.notEqual(first.debug.baseCandidateId, first.candidateId);
+    assert.deepEqual(first.debug.overriddenComponents, ["agent", "console", "server"]);
+    assert.equal(first.debug.resolverControlSha, DEBUG_SHA.control);
+    assert.equal(first.lockHash, selectionHash(lock));
+    assert.equal(first.bundle.sourceSha, SHA.bundle);
+    assert.equal(first.agent.imageRef, components.agent.imageRef);
+    assert.equal(first.agent.imageRef.includes(":vv"), false);
+    assert.equal(first.console.serverContract, components.console.serverContractVersion);
+    assert.equal(sourceBindings.length, 7);
+    assert.equal(rerun.candidateId, first.candidateId);
+    assert.match(candidateMarkdown(first), /DEBUG E2E candidate/);
+    assert.match(candidateMarkdown(first), /NON-RELEASE \/ NON-GATING/);
+    assert.match(candidateMarkdown(first), /Base candidate ID/);
+
+    const result = candidateTools.createCandidateResult(first, {
+      conclusion: "success",
+      integration: "success",
+      argoName: "wf-debug",
+      argoUid: "uid-debug",
+      s3Prefix: "e2e/uid-debug/",
+    });
+    assert.equal(result.componentChannel, "debug");
+    assert.equal(result.manual, true);
+    assert.equal(result.releaseCredit, false);
+    assert.equal(result.debug.baseCandidateId, first.debug.baseCandidateId);
+  });
+
+  it("passes the real Argo debug jq predicate and rejects flattened identity drift", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    const candidate = await resolveManualCandidate(manualInput(components), manualIo(lock, components));
+    const workflow = await readFile(new URL("../../gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml", import.meta.url), "utf8");
+    const marker = '.candidateId == $id and .channel == $channel and .componentChannel == "debug" and';
+    const start = workflow.indexOf(marker);
+    const end = workflow.indexOf("' >/dev/null \\", start);
+    assert.ok(start >= 0 && end > start, "Argo debug jq predicate must be present");
+    const filter = workflow.slice(start, end);
+    const tag = (ref) => ref.slice(ref.indexOf(":") + 1, ref.indexOf("@"));
+    const parameters = {
+      id: candidate.candidateId,
+      channel: candidate.channel,
+      mode: "nightly",
+      quar: "true",
+      lockhash: candidate.lockHash,
+      bundle: candidate.bundle.sourceSha,
+      workflowPrefix: "7K-Inari/inari-release-bundle/.github/workflows/e2e-manual.yaml@",
+      server: candidate.server.version,
+      serversha: candidate.server.sourceSha,
+      serversrctag: candidate.server.sourceTag,
+      serverdigest: candidate.server.imageDigest,
+      serverimagetag: tag(candidate.server.imageRef),
+      kubeproxydigest: candidate.server.kubeproxyDigest,
+      kubeproxytag: tag(candidate.server.kubeproxyRef),
+      openapidigest: candidate.server.openApiDigest,
+      openapitag: tag(candidate.server.openApiRef),
+      agent: candidate.agent.version,
+      agentsha: candidate.agent.sourceSha,
+      agentsrctag: candidate.agent.sourceTag,
+      agentdigest: candidate.agent.imageDigest,
+      agentimagetag: tag(candidate.agent.imageRef),
+      chart: candidate.agent.chartVersion,
+      chartdigest: candidate.agent.chartDigest,
+      charttag: tag(candidate.agent.chartRef),
+      console: candidate.console.version,
+      consolesha: candidate.console.sourceSha,
+      consolesrctag: candidate.console.sourceTag,
+      consoledigest: candidate.console.bundleDigest,
+      consoleimagetag: tag(candidate.console.bundleRef),
+      contractdigest: candidate.console.serverContractOpenApiDigest,
+      contracttag: tag(candidate.console.serverContractOpenApiRef),
+    };
+    const args = Object.entries(parameters).flatMap(([name, value]) => ["--arg", name, value]);
+    const evaluate = (value) => execFileSync("jq", ["-e", ...args, filter], {
+      input: canonicalJson(value),
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    assert.doesNotThrow(() => evaluate(candidate));
+    const drift = structuredClone(candidate);
+    drift.agent.imageRef = drift.agent.imageRef.replace(":v0.8.0-debug.1@", ":vv0.8.0-debug.1@");
+    assert.throws(() => evaluate(drift));
+  });
+
+  it("changes candidate identity for every effective override and control input", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    const full = await resolveManualCandidate(manualInput(components), manualIo(lock, components));
+    for (const name of ["server", "agent", "console"]) {
+      const subset = { ...components };
+      delete subset[name];
+      const candidate = await resolveManualCandidate(manualInput(subset), manualIo(lock, subset));
+      assert.deepEqual(candidate.debug.overriddenComponents, Object.keys(subset).sort());
+      assert.notEqual(candidate.candidateId, full.candidateId);
+    }
+    const changed = structuredClone(components);
+    changed.server.imageRef = changed.server.imageRef.replace(":edge@", ":edge-next@");
+    const candidate = await resolveManualCandidate(manualInput(changed), manualIo(lock, changed));
+    assert.notEqual(candidate.candidateId, full.candidateId);
+    const newControl = await resolveManualCandidate(
+      manualInput(components, { controlSha: "6".repeat(40) }),
+      manualIo(lock, components),
+    );
+    assert.notEqual(newControl.candidateId, full.candidateId);
+  });
+
+  it("allows commit-only debug only with an accepted source binding", async () => {
+    const lock = makeLock();
+    const components = { server: debugComponents().server };
+    delete components.server.sourceTag;
+    const candidate = await resolveManualCandidate(
+      manualInput(components, { mode: "smoke", includeQuarantined: false }),
+      manualIo(lock, components),
+    );
+    assert.equal(candidate.server.sourceTag, undefined);
+    assert.equal(candidate.server.imageRef, components.server.imageRef);
+    await assert.rejects(
+      resolveManualCandidate(
+        manualInput(components, { mode: "smoke", includeQuarantined: false }),
+        manualIo(lock, components, { sourceBindingAllMissing: true }),
+      ),
+      /source binding/i,
+    );
+  });
+
+  it("accepts the grouped 10-input dispatch bundle and rejects unknown or mixed forms", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    const separate = await resolveManualCandidate(manualInput(components), manualIo(lock, components));
+    const grouped = await resolveManualCandidate(
+      manualInput({}, { overrideBundle: JSON.stringify(components) }),
+      manualIo(lock, components),
+    );
+    assert.equal(grouped.candidateId, separate.candidateId);
+    await assert.rejects(
+      resolveManualCandidate(
+        manualInput({}, { overrideBundle: JSON.stringify({ ...components, other: {} }) }),
+        manualIo(lock, components),
+      ),
+      /unknown component/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(
+        manualInput(components, { overrideBundle: JSON.stringify({ agent: components.agent }) }),
+        manualIo(lock, components),
+      ),
+      /cannot be mixed/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(manualInput({}, { overrideBundle: "[]" }), manualIo(lock, components)),
+      /server\/agent\/console groups/,
+    );
+  });
+
+  it("allows explicit stable smoke but rejects invalid manual modes and caller controls", async () => {
+    const lock = makeLock();
+    const stable = await resolveManualCandidate(
+      manualInput({}, { channel: "stable", mode: "smoke", includeQuarantined: false, debugReason: "", lock: undefined }),
+      manualIo(lock, {}, { channel: "stable" }),
+    );
+    assert.equal(stable.channel, "stable");
+    assert.equal(stable.componentChannel, "stable");
+
+    const components = debugComponents();
+    const cases = [
+      [{ cosignVerify: false }, /cosign/],
+      [{ event: "pull_request" }, /workflow_dispatch/],
+      [{ workflowRef: "7K-Inari/inari-release-bundle/.github/workflows/e2e-nightly.yaml@main" }, /dedicated e2e-manual/],
+      [{ controlSha: "5".repeat(39) }, /control SHA/],
+      [{ controlRef: "refs/heads/feature/untrusted" }, /refs\/heads\/main/],
+      [{ mode: "release" }, /smoke or nightly/],
+      [{ mode: "weekly" }, /smoke or nightly/],
+      [{ mode: "upgrade" }, /smoke or nightly/],
+      [{ channel: "stable" }, /stable\+nightly/],
+      [{ mode: "smoke" }, /smoke never enables/],
+      [{ bundleRef: "abc123" }, /bundle-ref/],
+      [{ debugReason: "" }, /debug reason is required/],
+      [{ debugReason: "line 1\nline 2" }, /one non-empty bounded line/],
+    ];
+    for (const [patch, expected] of cases) {
+      await assert.rejects(resolveManualCandidate(manualInput(components, patch), manualIo(lock, components)), expected);
+    }
+  });
+
+  it("rejects malformed, partial, oversized, and wrong-repository override groups", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    const invalidRefs = [
+      { imageRef: "ghcr.io/example/inari-server:edge@" + digest("a") },
+      { imageRef: "ghcr.io/7k-inari/inari-server:edge" },
+      { imageRef: "ghcr.io/7k-inari/inari-server:edge@sha256:xyz" },
+      { imageRef: `ghcr.io/7k-inari/inari-server:latest@${digest("a")}` },
+    ];
+    const cases = [
+      [{ serverOverride: " " }, /non-empty string/],
+      [{ serverOverride: "x".repeat(16385) }, /16384/],
+      [{ serverOverride: "{" }, /valid JSON/],
+      [{ serverOverride: "[]" }, /JSON object/],
+      [{ serverOverride: JSON.stringify({ version: "debug" }) }, /sourceSha.*non-empty/],
+      [{ serverOverride: JSON.stringify({ ...components.server, unexpected: true }) }, /unknown field/],
+      [{ serverOverride: JSON.stringify({ ...components.server, sourceSha: "A".repeat(40) }) }, /full lowercase commit/],
+      [{ serverOverride: JSON.stringify({ ...components.server, sourceTag: "" }) }, /non-empty string/],
+      [{ agentOverride: JSON.stringify({ ...components.agent, chartVersion: "0.8.0-debug.2" }) }, /debug parity/],
+      ...invalidRefs.map((patch) => [{ serverOverride: JSON.stringify({ ...components.server, ...patch }) }, /imageRef|digest|tag/i]),
+    ];
+    for (const [patch, expected] of cases) {
+      await assert.rejects(resolveManualCandidate(manualInput(components, patch), manualIo(lock, components)), expected);
+    }
+  });
+
+  it("fails closed on tag/digest, source-tag, revision, contract, and chart mismatches", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    await assert.rejects(
+      resolveManualCandidate(manualInput(components), manualIo(lock, components, {
+        digestByRef: { "ghcr.io/7k-inari/inari-server:edge": digest("0") },
+      })),
+      /not supplied/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(manualInput(components), manualIo(lock, components, {
+        sourceTags: { "debug/server": "9".repeat(40) },
+      })),
+      /not the supplied source commit/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(manualInput(components), manualIo(lock, components, { sourceBindingAllMissing: true })),
+      /source binding/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(manualInput(components), manualIo(lock, components, {
+        agentChartByRef: {
+          [components.agent.chartRef]: { version: components.agent.chartVersion, appVersion: "vv0.8.0-debug.1" },
+        },
+      })),
+      /appVersion.*image tag/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(manualInput(components), manualIo(lock, components, {
+        uiContractBySha: { [DEBUG_SHA.console]: "4.1.0" },
+      })),
+      /does not match debug/,
+    );
+    await assert.rejects(
+      resolveManualCandidate(manualInput(components), manualIo(lock, components, {
+        contractDriftBySha: { [DEBUG_SHA.console]: true },
+      })),
+      /snapshot drift/,
+    );
+  });
+
+  it("cannot be reused as green release or stable-promotion evidence", async () => {
+    const lock = makeLock();
+    const components = debugComponents();
+    const candidate = await resolveManualCandidate(
+      manualInput(components, { runContext: { runId: "99", runAttempt: "1", pullRequest: 7 } }),
+      manualIo(lock, components),
+    );
+    const result = candidateTools.createCandidateResult(candidate, {
+      conclusion: "success",
+      integration: "success",
+      argoName: "wf-debug",
+      argoUid: "uid-debug",
+      s3Prefix: "e2e/uid-debug/",
+    });
+    await assert.rejects(
+      candidateTools.createPromotionReceipt({
+        lock,
+        bundleRef: SHA.bundle,
+        pullRequest: 7,
+        runId: "99",
+        runAttempt: "1",
+      }, makePromotionIo(candidate, result, lock)),
+      /stable components/,
+    );
   });
 });
 

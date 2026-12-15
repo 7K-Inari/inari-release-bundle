@@ -155,7 +155,8 @@ lives in 7k-app-of-apps (W1).
 | File | Contents |
 |---|---|
 | `workflowtemplate-e2e-stack.yaml` | The one parameter-driven workflow: validate immutable candidate → direct-GHCR digest cosign → optional explicit previous-stable upgrade → digest-pinned env-prep → seed → agent-ensure → Ginkgo/Playwright/API-schema/fuzz/k6/chaos legs. onExit archives candidate JSON, run-outcome JUnit, suite JUnit, and manifest to S3 |
-| `.github/workflows/e2e-candidate.yaml` | Shared GitHub resolver/submitter used by Release PR, nightly, weekly, and dispatch-only upgrade callers; Argo executes the exact supplied candidate |
+| `.github/workflows/e2e-candidate.yaml` | Shared GitHub resolver/submitter used by Release PR, nightly, weekly, dispatch-only upgrade, and dedicated manual callers; Argo executes the exact supplied candidate |
+| `.github/workflows/e2e-manual.yaml` | Dispatch-only immutable base or temporary-component debug candidate. Trusted-main resolver, exact tag/digest/source-revision binding, mandatory cosign, full-ref execution, debug artifacts; smoke/nightly only and never release/M0/scheduled credit |
 | `workflowtemplate-e2e-janitor.yaml` + `cronworkflow-janitor.yaml` | Reap `e2e-*` orgs older than retention-days (contract invariant 6), skipping `e2e-org` + active runs; every 6h. Two identities: requests as dev-admin, approves as **e2e-ops** (lifecycle approvals are never self-decidable) |
 | `.github/workflows/e2e-nightly.yaml` | 03:17 UTC full surface incl. quarantined, RC bundle charts with signed stable components, env-wide HA flip, and digest-pinned tunnel scenario |
 | `.github/workflows/e2e-weekly.yaml` | Saturday 02:17 UTC `mode=weekly`, `weekly-suite=load` by default. Chaos activation gates are unchanged; load and chaos never become PR gates |
@@ -193,6 +194,27 @@ and R=3 remaps every consumer (the 2026-11-10/11 nightlies then died on
 corrupt consumer Raft state). `env/nats.yaml` and env-prep both pin
 `cluster.enabled: true, replicas: 3`; the server env and env-prep pin
 `nats.streamReplicas: 3`. The HA flip covers server/console/agent only.
+
+### Manual immutable debug candidates
+
+Use `e2e-manual.yaml` for an exact immutable base or temporary server/agent/
+console components. It requires a full bundle commit and uses resolver code from
+the trusted manual caller SHA on main, not from the selected older bundle. Each
+override group requires full source commits and fixed GHCR `repository:tag@digest`
+references. Resolution proves each tag/digest pair, optional source-tag/commit
+pair, OCI source revision (or an accepted signed-provenance binding), agent chart
+metadata, and console contract relationship before Argo. Missing publisher
+provenance fails closed and requires a component-publisher repair; verification
+is never disabled.
+
+Debug candidates allow only `smoke` or `nightly`; stable+nightly and smoke with
+quarantine are invalid. They retain the base lock and bundle, record a new
+candidate ID over the base and every override, and produce
+`debug-candidate[-result]-<run>-<attempt>` artifacts marked **NON-RELEASE /
+NON-GATING**. Argo independently revalidates manual provenance, all flattened
+refs/tags/digests, and mandatory cosign. Agent and tunnel execution consume the
+frozen full refs, including v-prefixed temporary tags. Manual success supplies no
+release, promotion, M0, scheduled-nightly, load, chaos, or restore credit.
 
 Manual runs use the GitHub callers so they cannot bypass candidate resolution:
 `gh workflow run release-e2e.yaml -f channel=rc` for a published matching RC,

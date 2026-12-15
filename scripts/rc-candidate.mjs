@@ -649,7 +649,374 @@ export async function resolveCandidate(input, io) {
   return candidate;
 }
 
+const MANUAL_WORKFLOW_PREFIX = "7K-Inari/inari-release-bundle/.github/workflows/e2e-manual.yaml@";
+const DEBUG_TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const DEBUG_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const DEBUG_SOURCE_TAG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const DEBUG_SCHEMA = {
+  server: {
+    required: ["version", "sourceSha", "imageRef", "kubeproxyRef", "openApiRef"],
+    optional: ["sourceTag"],
+  },
+  agent: {
+    required: ["version", "sourceSha", "chartVersion", "imageRef", "chartRef"],
+    optional: ["sourceTag"],
+  },
+  console: {
+    required: ["version", "sourceSha", "imageRef", "serverContractVersion", "serverContractSourceSha", "serverContractOpenApiRef"],
+    optional: ["sourceTag", "serverContractSourceTag"],
+  },
+};
+const DEBUG_ARTIFACT_REPOSITORIES = {
+  server: {
+    imageRef: "ghcr.io/7k-inari/inari-server",
+    kubeproxyRef: "ghcr.io/7k-inari/inari-kubeproxy",
+    openApiRef: "ghcr.io/7k-inari/inari-server-openapi",
+  },
+  agent: {
+    imageRef: "ghcr.io/7k-inari/inari-agent",
+    chartRef: "ghcr.io/7k-inari/charts/inari-agent",
+  },
+  console: {
+    imageRef: "ghcr.io/7k-inari/inari-ui-bundle",
+    serverContractOpenApiRef: "ghcr.io/7k-inari/inari-server-openapi",
+  },
+};
+
+function debugString(value, field, maximum = 1024) {
+  if (typeof value !== "string" || !value.trim() || value.length > maximum) {
+    throw new Error(`${field} must be a non-empty string of at most ${maximum} characters`);
+  }
+  return value;
+}
+
+function parseDebugRef(value, field, repository) {
+  const ref = debugString(value, field);
+  const prefix = `${repository}:`;
+  const separator = ref.lastIndexOf("@");
+  if (!ref.startsWith(prefix) || separator < prefix.length) {
+    throw new Error(`${field} must use ${repository}:TAG@sha256:DIGEST`);
+  }
+  const tag = ref.slice(prefix.length, separator);
+  const digest = ref.slice(separator + 1);
+  if (!DEBUG_TAG.test(tag) || tag === "latest" || !DIGEST.test(digest)) {
+    throw new Error(`${field} must use an explicit non-latest tag and sha256 digest`);
+  }
+  return { ref, repository, tag, digest };
+}
+
+export function verifyArtifactMetadata({ ref, manifest, config = {}, sourceRepository, sourceSha }) {
+  const metadata = [
+    manifest?.annotations || {},
+    config?.annotations || {},
+    config?.config?.Labels || {},
+  ];
+  const revisions = [...new Set(metadata.map((entry) => entry["org.opencontainers.image.revision"]).filter((value) => typeof value === "string" && value))];
+  if (revisions.length !== 1 || revisions[0] !== sourceSha) {
+    throw new Error(
+      `${ref} has no OCI revision ${sourceSha}; the component publisher must supply an exact source revision or accepted signed provenance`,
+    );
+  }
+  const normalizeSource = (value) => value.replace(/\.git$/, "").replace(/\/$/, "").toLowerCase();
+  const sources = metadata.map((entry) => entry["org.opencontainers.image.source"]).filter((value) => typeof value === "string" && value);
+  if (sources.some((value) => normalizeSource(value) !== normalizeSource(sourceRepository))) {
+    throw new Error(`${ref} OCI source metadata does not match ${sourceRepository}`);
+  }
+  return true;
+}
+
+function parseDebugOverride(raw, name) {
+  if (raw === undefined || raw === "") return null;
+  const text = debugString(raw, `${name} override`, 16384);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${name} override must be valid JSON`);
+  }
+  if (!value || Array.isArray(value) || typeof value !== "object") {
+    throw new Error(`${name} override must be a JSON object`);
+  }
+  const schema = DEBUG_SCHEMA[name];
+  const allowed = new Set([...schema.required, ...schema.optional]);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`${name} override has unknown field ${key}`);
+  }
+  for (const key of schema.required) debugString(value[key], `${name}.${key}`);
+  for (const key of schema.optional) {
+    if (Object.hasOwn(value, key)) debugString(value[key], `${name}.${key}`, 128);
+  }
+  for (const key of Object.keys(value).filter((key) => key === "version" || key === "chartVersion" || key === "serverContractVersion")) {
+    if (!DEBUG_VERSION.test(value[key])) throw new Error(`${name}.${key} must be a bounded temporary display version`);
+  }
+  for (const key of Object.keys(value).filter((key) => key === "sourceSha" || key === "serverContractSourceSha")) {
+    if (!SHA.test(value[key])) throw new Error(`${name}.${key} must be a full lowercase commit`);
+  }
+  for (const key of schema.optional) {
+    if (Object.hasOwn(value, key) && !DEBUG_SOURCE_TAG.test(value[key])) {
+      throw new Error(`${name}.${key} must be a bounded source tag`);
+    }
+  }
+  if (name === "agent" && value.version !== value.chartVersion) {
+    throw new Error("agent chartVersion must exactly match agent version for debug parity");
+  }
+  return value;
+}
+
+function parseManualOverrides(input) {
+  return Object.fromEntries(
+    ["server", "agent", "console"]
+      .map((name) => [name, parseDebugOverride(input[`${name}Override`], name)])
+      .filter(([, value]) => value !== null),
+  );
+}
+
+export function parseManualOverrideBundle(raw) {
+  if (raw === undefined || raw === "") return {};
+  const text = debugString(raw, "debug overrides", 49152);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error("debug overrides must be valid JSON");
+  }
+  if (!value || Array.isArray(value) || typeof value !== "object") {
+    throw new Error("debug overrides must be a JSON object with server/agent/console groups");
+  }
+  for (const key of Object.keys(value)) {
+    if (!["server", "agent", "console"].includes(key)) throw new Error(`debug overrides has unknown component ${key}`);
+  }
+  const result = {};
+  for (const name of ["server", "agent", "console"]) {
+    if (Object.hasOwn(value, name)) result[`${name}Override`] = canonicalJson(parseDebugOverride(JSON.stringify(value[name]), name));
+  }
+  return result;
+}
+
+function manualReason(value) {
+  if (value === undefined || value === "") return "";
+  if (typeof value !== "string" || value.length > 500 || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error("debug reason must be one non-empty bounded line of at most 500 characters");
+  }
+  return value;
+}
+
+async function verifyDebugSourceTag(component, name, repository, io, field = "sourceTag") {
+  if (!component[field]) return;
+  const actual = await io.resolveSourceTag(repository, component[field]);
+  if (actual !== component.sourceSha) {
+    throw new Error(`${name}.${field} resolves to ${actual}, not the supplied source commit`);
+  }
+}
+
+async function verifyDebugArtifact(reference, field, sourceRepository, sourceSha, io) {
+  const tagRef = `${reference.repository}:${reference.tag}`;
+  let actual;
+  try {
+    actual = await io.resolveDigest(tagRef);
+  } catch (error) {
+    throw new Error(`${field} tag ${tagRef} cannot be resolved: ${error.message}`);
+  }
+  if (actual !== reference.digest) {
+    throw new Error(`${field} tag ${tagRef} resolves to ${actual}, not supplied ${reference.digest}`);
+  }
+  await io.verifyArtifactSource({
+    ref: reference.ref,
+    repository: reference.repository,
+    sourceRepository,
+    sourceSha,
+  });
+}
+
+async function applyServerDebug(component, io) {
+  await verifyDebugSourceTag(component, "server", REPOSITORIES.server, io);
+  const refs = Object.fromEntries(Object.entries(DEBUG_ARTIFACT_REPOSITORIES.server).map(([field, repository]) => [
+    field,
+    parseDebugRef(component[field], `server.${field}`, repository),
+  ]));
+  for (const [field, reference] of Object.entries(refs)) {
+    await verifyDebugArtifact(reference, `server.${field}`, REPOSITORIES.server, component.sourceSha, io);
+  }
+  return {
+    version: component.version,
+    sourceSha: component.sourceSha,
+    ...(component.sourceTag ? { sourceTag: component.sourceTag } : {}),
+    imageDigest: refs.imageRef.digest,
+    kubeproxyDigest: refs.kubeproxyRef.digest,
+    openApiDigest: refs.openApiRef.digest,
+    imageRef: refs.imageRef.ref,
+    kubeproxyRef: refs.kubeproxyRef.ref,
+    openApiRef: refs.openApiRef.ref,
+  };
+}
+
+async function applyAgentDebug(component, io) {
+  await verifyDebugSourceTag(component, "agent", REPOSITORIES.agent, io);
+  const image = parseDebugRef(component.imageRef, "agent.imageRef", DEBUG_ARTIFACT_REPOSITORIES.agent.imageRef);
+  const chart = parseDebugRef(component.chartRef, "agent.chartRef", DEBUG_ARTIFACT_REPOSITORIES.agent.chartRef);
+  await verifyDebugArtifact(image, "agent.imageRef", REPOSITORIES.agent, component.sourceSha, io);
+  await verifyDebugArtifact(chart, "agent.chartRef", REPOSITORIES.agent, component.sourceSha, io);
+  const metadata = await io.readAgentChart(chart.ref);
+  if (metadata.version !== component.chartVersion) {
+    throw new Error(`agent chart version ${metadata.version} does not match ${component.chartVersion}`);
+  }
+  if (metadata.appVersion !== image.tag) {
+    throw new Error(`agent chart appVersion ${metadata.appVersion} does not match image tag ${image.tag}`);
+  }
+  return {
+    version: component.version,
+    sourceSha: component.sourceSha,
+    ...(component.sourceTag ? { sourceTag: component.sourceTag } : {}),
+    chartVersion: component.chartVersion,
+    imageDigest: image.digest,
+    chartDigest: chart.digest,
+    imageRef: image.ref,
+    chartRef: chart.ref,
+  };
+}
+
+async function applyConsoleDebug(component, io) {
+  await verifyDebugSourceTag(component, "console", REPOSITORIES.console, io);
+  const contractComponent = { ...component, sourceSha: component.serverContractSourceSha };
+  await verifyDebugSourceTag(contractComponent, "console contract", REPOSITORIES.server, io, "serverContractSourceTag");
+  const image = parseDebugRef(component.imageRef, "console.imageRef", DEBUG_ARTIFACT_REPOSITORIES.console.imageRef);
+  const contract = parseDebugRef(
+    component.serverContractOpenApiRef,
+    "console.serverContractOpenApiRef",
+    DEBUG_ARTIFACT_REPOSITORIES.console.serverContractOpenApiRef,
+  );
+  await verifyDebugArtifact(image, "console.imageRef", REPOSITORIES.console, component.sourceSha, io);
+  await verifyDebugArtifact(
+    contract,
+    "console.serverContractOpenApiRef",
+    REPOSITORIES.server,
+    component.serverContractSourceSha,
+    io,
+  );
+  const uiPackage = await io.readUiPackage(component.sourceSha);
+  if (uiPackage.inariServerSpecVersion !== component.serverContractVersion) {
+    throw new Error(
+      `console server contract ${uiPackage.inariServerSpecVersion} does not match debug ${component.serverContractVersion}`,
+    );
+  }
+  await verifyConsoleContract({
+    console: {
+      sourceSha: component.sourceSha,
+      serverContractOpenApiDigest: contract.digest,
+    },
+  }, io);
+  return {
+    version: component.version,
+    sourceSha: component.sourceSha,
+    ...(component.sourceTag ? { sourceTag: component.sourceTag } : {}),
+    bundleDigest: image.digest,
+    bundleRef: image.ref,
+    serverContract: component.serverContractVersion,
+    serverContractVersion: component.serverContractVersion,
+    serverContractSourceSha: component.serverContractSourceSha,
+    ...(component.serverContractSourceTag ? { serverContractSourceTag: component.serverContractSourceTag } : {}),
+    serverContractOpenApiDigest: contract.digest,
+    serverContractOpenApiRef: contract.ref,
+  };
+}
+
+export async function resolveManualCandidate(input, io) {
+  if (input.cosignVerify !== true) throw new Error("manual candidates require cosign-verify=true");
+  if (input.event !== "workflow_dispatch") throw new Error("manual candidates require workflow_dispatch");
+  if (typeof input.workflowRef !== "string" || !input.workflowRef.startsWith(MANUAL_WORKFLOW_PREFIX)) {
+    throw new Error("manual candidates require the dedicated e2e-manual caller");
+  }
+  if (input.controlRef !== "refs/heads/main") throw new Error("manual resolver control must be on refs/heads/main");
+  if (!SHA.test(input.controlSha || "")) throw new Error("manual resolver control SHA must be a full lowercase commit");
+  if (!["smoke", "nightly"].includes(input.mode)) throw new Error("manual mode must be smoke or nightly");
+  if (!["rc", "stable"].includes(input.channel)) throw new Error("manual channel must be rc or stable");
+  if (input.channel === "stable" && input.mode === "nightly") throw new Error("stable+nightly is invalid");
+  if (typeof input.includeQuarantined !== "boolean") throw new Error("manual include-quarantined must be boolean");
+  if (input.mode === "smoke" && input.includeQuarantined) throw new Error("smoke never enables quarantined tests");
+  if (!SHA.test(input.bundleRef || "")) throw new Error("manual bundle-ref must be a full bundle commit");
+  if (input.promotionReceipt !== undefined) throw new Error("manual candidates cannot use stable promotion evidence");
+
+  const bundled = parseManualOverrideBundle(input.overrideBundle);
+  if (Object.keys(bundled).length > 0 && ["server", "agent", "console"].some((name) => {
+    const raw = input[`${name}Override`];
+    return raw !== undefined && raw !== "";
+  })) {
+    throw new Error("grouped debug-overrides cannot be mixed with individual component inputs");
+  }
+  const overrides = parseManualOverrides({ ...input, ...bundled });
+  const names = Object.keys(overrides).sort();
+  const reason = manualReason(input.debugReason);
+  if (names.length > 0 && !reason) throw new Error("debug reason is required with component overrides");
+  const runContext = {
+    ...(input.runContext || {}),
+    manual: true,
+    event: input.event,
+    workflowRef: input.workflowRef,
+    mode: input.mode,
+    includeQuarantined: input.includeQuarantined,
+    resolverControlSha: input.controlSha,
+    resolverControlRef: input.controlRef,
+    ...(reason ? { debugReason: reason } : {}),
+  };
+  const base = await resolveCandidate({
+    channel: input.channel,
+    lock: input.lock,
+    bundleRef: input.bundleRef,
+    bundleTag: input.bundleTag,
+    runContext,
+  }, io);
+  if (names.length === 0) return base;
+
+  const candidate = { ...base, componentChannel: "debug" };
+  for (const name of names) {
+    if (name === "server") candidate.server = await applyServerDebug(overrides.server, io);
+    if (name === "agent") candidate.agent = await applyAgentDebug(overrides.agent, io);
+    if (name === "console") candidate.console = await applyConsoleDebug(overrides.console, io);
+  }
+  candidate.debug = {
+    schemaVersion: 1,
+    baseCandidateId: base.candidateId,
+    overriddenComponents: names,
+    resolverControlSha: input.controlSha,
+  };
+  delete candidate.candidateId;
+  const identity = { ...candidate };
+  delete identity.runContext;
+  candidate.candidateId = sha256(canonicalJson(identity));
+  return candidate;
+}
+
 export function candidateMarkdown(candidate) {
+  if (candidate.componentChannel === "debug") {
+    const rows = [
+      ["server", candidate.server.version, candidate.server.sourceSha, candidate.server.imageRef],
+      ["kubeproxy", candidate.server.version, candidate.server.sourceSha, candidate.server.kubeproxyRef],
+      ["server OpenAPI", candidate.server.version, candidate.server.sourceSha, candidate.server.openApiRef],
+      ["agent", candidate.agent.version, candidate.agent.sourceSha, candidate.agent.imageRef],
+      ["agent chart", candidate.agent.chartVersion, candidate.agent.sourceSha, candidate.agent.chartRef],
+      ["console", candidate.console.version, candidate.console.sourceSha, candidate.console.bundleRef],
+      ["contract OpenAPI", candidate.console.serverContractVersion, candidate.console.serverContractSourceSha, candidate.console.serverContractOpenApiRef],
+    ];
+    return [
+      "### DEBUG E2E candidate — NON-RELEASE / NON-GATING",
+      "",
+      `- **Candidate ID:** \`${candidate.candidateId}\``,
+      `- **Base candidate ID:** \`${candidate.debug.baseCandidateId}\``,
+      `- **Lock hash (unchanged base lock):** \`${candidate.lockHash}\``,
+      `- **Overridden components:** ${candidate.debug.overriddenComponents.map((name) => `\`${name}\``).join(", ")}`,
+      `- **Resolver control SHA:** \`${candidate.debug.resolverControlSha}\``,
+      `- **Bundle source:** \`${candidate.bundle.sourceTag || candidate.bundle.sourceSha}\` (\`${candidate.bundle.sourceSha}\`)`,
+      `- **UI/server contract:** \`${candidate.console.serverContract}\``,
+      ...(candidate.runContext?.debugReason ? [`- **Human reason:** ${JSON.stringify(candidate.runContext.debugReason)}`] : []),
+      "- **Release, promotion, M0, scheduled-nightly, load, chaos, and restore credit:** NONE",
+      "",
+      "| Artifact | Version | Source SHA | Immutable reference |",
+      "|---|---|---|---|",
+      ...rows.map(([name, version, sha, ref]) => `| ${name} | \`${version}\` | \`${sha}\` | \`${ref}\` |`),
+      "",
+    ].join("\n");
+  }
+  const manual = candidate.runContext?.manual === true;
   const rows = [
     ["server", candidate.server.version, candidate.server.sourceSha, candidate.server.imageDigest],
     ["kubeproxy", candidate.server.version, candidate.server.sourceSha, candidate.server.kubeproxyDigest],
@@ -660,9 +1027,10 @@ export function candidateMarkdown(candidate) {
     ["contract OpenAPI", candidate.console.serverContractVersion, candidate.console.serverContractSourceSha, candidate.console.serverContractOpenApiDigest],
   ];
   return [
-    `### ${candidate.channel.toUpperCase()} E2E candidate`,
+    `### ${candidate.channel.toUpperCase()} ${manual ? "MANUAL " : ""}E2E candidate${manual ? " — NON-RELEASE / NON-GATING" : ""}`,
     "",
     `- **Candidate ID:** \`${candidate.candidateId}\``,
+    ...(manual ? ["- **Release, promotion, M0, scheduled-nightly, load, chaos, and restore credit:** NONE"] : []),
     `- **Lock hash:** \`${candidate.lockHash}\``,
     `- **Component channel:** \`STABLE\` (only bundle charts use the ${candidate.channel.toUpperCase()} channel)`,
     `- **Bundle source:** \`${candidate.bundle.sourceTag || candidate.bundle.sourceSha}\` (\`${candidate.bundle.sourceSha}\`)`,
@@ -695,6 +1063,11 @@ export function createCandidateResult(candidate, outcome) {
     candidateId: candidate.candidateId,
     lockHash: candidate.lockHash,
     headSha: candidate.bundle.sourceSha,
+    ...(candidate.componentChannel === "debug" ? {
+      componentChannel: "debug",
+      debug: candidate.debug,
+    } : {}),
+    ...(candidate.runContext?.manual === true ? { manual: true, releaseCredit: false } : {}),
     pullRequest: candidate.runContext?.pullRequest ?? null,
     runId,
     runAttempt,
@@ -976,6 +1349,21 @@ export function makeIo(bundleRoot, { onPackage } = {}) {
       if (!DIGEST.test(digest)) throw new Error(`ORAS returned invalid digest for ${ref}`);
       return digest;
     },
+    async verifyArtifactSource({ ref, repository, sourceRepository, sourceSha }) {
+      const directory = await mkdtemp(join(tmpdir(), "inari-rc-revision-"));
+      try {
+        const manifest = JSON.parse(await run("oras", ["manifest", "fetch", ref]));
+        let config = {};
+        if (manifest.config && DIGEST.test(manifest.config.digest || "")) {
+          const configPath = join(directory, "config.json");
+          await run("oras", ["blob", "fetch", `${repository}@${manifest.config.digest}`, "--output", configPath]);
+          config = JSON.parse(await readFile(configPath, "utf8"));
+        }
+        verifyArtifactMetadata({ ref, manifest, config, sourceRepository, sourceSha });
+      } finally {
+        await removeTempTree(directory);
+      }
+    },
     async readBundle(ref, path) {
       return run("git", ["-C", bundleRoot, "show", `${ref}:${path}`]);
     },
@@ -1230,7 +1618,10 @@ async function main() {
     console.log(await io.packageNormalizedChart(bundleRef, chartPath));
     return;
   }
-  if (command !== "resolve") throw new Error("usage: rc-candidate.sh {lock|channel|promote|result|digest|package|resolve} [options]");
+  if (!["resolve", "resolve-manual"].includes(command)) {
+    throw new Error("usage: rc-candidate.sh {lock|channel|promote|result|digest|package|resolve|resolve-manual} [options]");
+  }
+  const manual = command === "resolve-manual";
   const channel = args.channel || "rc";
   const promotionReceipt = args["promotion-receipt"]
     ? JSON.parse(await readFile(args["promotion-receipt"], "utf8"))
@@ -1238,17 +1629,39 @@ async function main() {
   const lock = channel === "rc" || promotionReceipt
     ? JSON.parse(await readFile(args.lock || "rc-candidate.lock.json", "utf8"))
     : undefined;
-  const candidate = await resolveCandidate({
+  const runContext = {
+    ...(process.env.GITHUB_RUN_ID ? { runId: process.env.GITHUB_RUN_ID } : {}),
+    ...(process.env.GITHUB_RUN_ATTEMPT ? { runAttempt: process.env.GITHUB_RUN_ATTEMPT } : {}),
+    ...(process.env.GITHUB_PR_NUMBER ? { pullRequest: Number(process.env.GITHUB_PR_NUMBER) } : {}),
+  };
+  const includeQuarantined = args["include-quarantined"] || process.env.INCLUDE_QUARANTINED || "false";
+  if (manual && !["true", "false"].includes(includeQuarantined)) throw new Error("include-quarantined must be true or false");
+  const candidate = manual ? await resolveManualCandidate({
     channel,
     lock,
     promotionReceipt,
     bundleRef: args["bundle-ref"],
     bundleTag: args["bundle-tag"],
-    runContext: {
-      ...(process.env.GITHUB_RUN_ID ? { runId: process.env.GITHUB_RUN_ID } : {}),
-      ...(process.env.GITHUB_RUN_ATTEMPT ? { runAttempt: process.env.GITHUB_RUN_ATTEMPT } : {}),
-      ...(process.env.GITHUB_PR_NUMBER ? { pullRequest: Number(process.env.GITHUB_PR_NUMBER) } : {}),
-    },
+    cosignVerify: (args["cosign-verify"] || "true") === "true",
+    mode: args.mode,
+    event: args.event || process.env.GITHUB_EVENT_NAME,
+    workflowRef: args["workflow-ref"] || process.env.GITHUB_WORKFLOW_REF,
+    controlSha: args["control-sha"],
+    controlRef: args["control-ref"] || process.env.GITHUB_REF,
+    includeQuarantined: includeQuarantined === "true",
+    debugReason: args["debug-reason"],
+    overrideBundle: args["debug-overrides"],
+    serverOverride: args["server-override"],
+    agentOverride: args["agent-override"],
+    consoleOverride: args["console-override"],
+    runContext,
+  }, io) : await resolveCandidate({
+    channel,
+    lock,
+    promotionReceipt,
+    bundleRef: args["bundle-ref"],
+    bundleTag: args["bundle-tag"],
+    runContext,
   }, io);
   const output = args.output || `${channel}-candidate.json`;
   await writeFile(output, `${canonicalJson(candidate)}\n`);
