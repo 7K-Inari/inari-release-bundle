@@ -551,6 +551,7 @@ jobs:
       - name: Collect failed Argo diagnostics
         id: diagnostics
         if: always() && steps.submit.outputs.wf-name != ''
+        continue-on-error: true
         env:
           WF: ${{ steps.submit.outputs.wf-name }}
           DIAG_ROOT: argo-diagnostics
@@ -626,6 +627,7 @@ jobs:
       - name: Sanitize Argo diagnostics
         id: sanitize
         if: always() && steps.submit.outputs.wf-name != ''
+        continue-on-error: true
         env:
           DIAG_ROOT: argo-diagnostics
           SANITIZED_ROOT: argo-diagnostics-sanitized
@@ -650,13 +652,28 @@ jobs:
           echo "diagnostics sanitization: files_sanitized=$files_sanitized files_rejected=$files_rejected status=$SANITIZED_ROOT/sanitization-status.txt"
           exit "$sanitize_rc"
       - name: Upload Argo diagnostics
+        id: upload-diagnostics
         if: always() && steps.submit.outputs.wf-name != ''
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: argo-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: argo-diagnostics-sanitized/
           retention-days: 14
           if-no-files-found: error
+      - name: Report Argo diagnostics status
+        if: always() && steps.submit.outputs.wf-name != ''
+        env:
+          COLLECTION_RESULT: ${{ steps.diagnostics.outcome }}
+          SANITIZE_RESULT: ${{ steps.sanitize.outcome }}
+          UPLOAD_RESULT: ${{ steps.upload-diagnostics.outcome }}
+        run: |
+          set -u
+          echo "diagnostics outcomes: collection=$COLLECTION_RESULT sanitize=$SANITIZE_RESULT upload=$UPLOAD_RESULT"
+          if [ "$COLLECTION_RESULT" != success ] || [ "$SANITIZE_RESULT" != success ] || [ "$UPLOAD_RESULT" != success ]; then
+            echo "::warning::Diagnostics degraded (non-gating): collection=$COLLECTION_RESULT sanitize=$SANITIZE_RESULT upload=$UPLOAD_RESULT; only sanitized content is eligible for upload"
+          fi
+          exit 0
       - name: Post final result
         if: always() && github.event_name == 'pull_request'
         env:
@@ -665,26 +682,28 @@ jobs:
           WF: ${{ steps.submit.outputs.wf-name }}
           WF_UID: ${{ steps.submit.outputs.wf-uid }}
           RC: ${{ steps.wait.outputs.rc }}
-          DIAGNOSTICS_RESULT: ${{ steps.diagnostics.conclusion }}
-          SANITIZE_RESULT: ${{ steps.sanitize.conclusion }}
+          COLLECTION_RESULT: ${{ steps.diagnostics.outcome }}
+          SANITIZE_RESULT: ${{ steps.sanitize.outcome }}
+          UPLOAD_RESULT: ${{ steps.upload-diagnostics.outcome }}
         run: |
-          if [ -n "$WF" ] && [ "$RC" = 0 ] && [ "$DIAGNOSTICS_RESULT" = success ] && [ "$SANITIZE_RESULT" = success ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
+          if [ -n "$WF" ] && [ "$RC" = 0 ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
+          diagnostics_status="✅ sanitized diagnostics uploaded (non-gating)"
+          if [ "$COLLECTION_RESULT" != success ] || [ "$SANITIZE_RESULT" != success ] || [ "$UPLOAD_RESULT" != success ]; then
+            diagnostics_status="⚠️ degraded (non-gating)"
+          fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### E2E candidate result
           $result — \`$CANDIDATE_ID\`
           - Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF (UID \`$WF_UID\`)
           - S3 evidence: \`e2e/$WF_UID/\`
           - Actions artifacts: \`rc-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\` and \`rc-candidate-result-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\`
-          - Argo diagnostics: \`argo-diagnostics-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\`
+          - Argo diagnostics: \`argo-diagnostics-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\` — $diagnostics_status (collection=$COLLECTION_RESULT sanitize=$SANITIZE_RESULT upload=$UPLOAD_RESULT; only sanitized content is eligible)
           - Bundle SHA: \`$BUNDLE_SHA\`"
       - name: Candidate gate result
         if: always() && steps.submit.outputs.wf-name != ''
         env:
           RC: ${{ steps.wait.outputs.rc }}
-          DIAGNOSTICS_RESULT: ${{ steps.diagnostics.conclusion }}
-          SANITIZE_RESULT: ${{ steps.sanitize.conclusion }}
         run: |
-          if [ "${RC:-1}" != 0 ]; then exit "$RC"; fi
-          [ "$DIAGNOSTICS_RESULT" = success ] && [ "$SANITIZE_RESULT" = success ]
+          exit "${RC:-1}"
 
   result:
     needs: [channel-state, resolve, server-integration, submit, kubectl-tunnel]
