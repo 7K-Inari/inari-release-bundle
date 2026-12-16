@@ -127,7 +127,11 @@ jobs:
         # derive this from the repo name (the repo was renamed once already).
         run: |
           set -euo pipefail
-          out="$(helm push "$PACKAGE_PATH" oci://ghcr.io/7k-inari/charts 2>&1)"
+          out="$(helm push "$PACKAGE_PATH" oci://ghcr.io/7k-inari/charts 2>&1)" || {
+            rc=$?
+            printf '%s\n' "$out" >&2
+            exit "$rc"
+          }
           echo "$out"
           digest="$(echo "$out" | grep -oE 'sha256:[a-f0-9]{64}' | tail -1)"
           test -n "$digest" || { echo "Helm did not return a chart digest" >&2; exit 1; }
