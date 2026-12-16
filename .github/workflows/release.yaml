@@ -75,6 +75,8 @@ jobs:
         with:
           version: v4.3.1
 
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+
       - name: Set up chart-testing
         # v2.8.0: fixes sigstore/cosign-installer v3.8.1 (pinned inside v2.7.0)
         # failing with "Unable to validate cosign version: 'v2.4.1'".
@@ -92,103 +94,36 @@ jobs:
       - name: chart-testing lint
         run: ct lint --config ct.yaml --charts "${{ matrix.chart-path }}" --validate-maintainers=false
 
-      - name: Package chart
-        id: package
-        env:
-          CHART_PATH: ${{ matrix.chart-path }}
-          CHART_NAME: ${{ steps.chart.outputs.name }}
-          CHART_VERSION: ${{ steps.chart.outputs.version }}
-        run: |
-          set -euo pipefail
-          PACKAGE_PATH="dist/${CHART_NAME}-${CHART_VERSION}.tgz"
-          package_digest="$(scripts/rc-candidate.sh package \
-            --bundle-root "$GITHUB_WORKSPACE" \
-            --bundle-ref "$GITHUB_SHA" \
-            --chart-path "$CHART_PATH" \
-            --output "$PACKAGE_PATH")"
-          [[ "$package_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::shared packager returned an invalid digest" >&2; exit 1; }
-          actual_package_digest="sha256:$(sha256sum "$PACKAGE_PATH" | awk '{print $1}')"
-          [ "$actual_package_digest" = "$package_digest" ] || { echo "::error::package output hash differs from the shared packager digest" >&2; exit 1; }
-          echo "path=$PACKAGE_PATH" >> "$GITHUB_OUTPUT"
-          echo "digest=$package_digest" >> "$GITHUB_OUTPUT"
-
-      - name: Verify package version matches manifest
-        run: |
-          ls "dist/${{ steps.chart.outputs.name }}-${{ steps.chart.outputs.version }}.tgz"
-
       - name: Login to ghcr.io
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Push chart as OCI artifact
-        id: push
+      - name: Publish chart with collision checks
+        id: publish
         env:
-          PACKAGE_PATH: ${{ steps.package.outputs.path }}
-        # Org-level namespace shared with the agent chart; never
-        # derive this from the repo name (the repo was renamed once already).
-        run: |
-          set -euo pipefail
-          out="$(helm push "$PACKAGE_PATH" oci://ghcr.io/7k-inari/charts 2>&1)" || {
-            rc=$?
-            printf '%s\n' "$out" >&2
-            exit "$rc"
-          }
-          echo "$out"
-          digest="$(echo "$out" | grep -oE 'sha256:[a-f0-9]{64}' | tail -1)"
-          test -n "$digest" || { echo "Helm did not return a chart digest" >&2; exit 1; }
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Verify published chart
-        env:
-          CHART_NAME: ${{ steps.chart.outputs.name }}
+          CHART_PATH: ${{ matrix.chart-path }}
           CHART_VERSION: ${{ steps.chart.outputs.version }}
-          PACKAGE_PATH: ${{ steps.package.outputs.path }}
-          PACKAGE_DIGEST: ${{ steps.package.outputs.digest }}
         run: |
           set -euo pipefail
-          TAG="$CHART_VERSION"
-          download="$(mktemp -d)"
-          trap 'rm -rf "$download"' EXIT
-          for _ in $(seq 1 12); do
-            rm -f "$download/${CHART_NAME}-${TAG}.tgz"
-            if helm pull "oci://ghcr.io/7k-inari/charts/$CHART_NAME" --version "$TAG" --destination "$download"; then
-              published_package="$download/${CHART_NAME}-${TAG}.tgz"
-              published_digest="sha256:$(sha256sum "$published_package" | awk '{print $1}')"
-              [ "$published_digest" = "$PACKAGE_DIGEST" ] || { echo "::error::published layer digest differs from the shared package output" >&2; exit 1; }
-              cmp "$PACKAGE_PATH" "$published_package" || { echo "::error::published chart bytes differ from the pushed package" >&2; exit 1; }
-              echo "Published $CHART_NAME:$TAG package bytes verified ($published_digest)"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::chart not visible in GHCR after push"
-          exit 1
+          output="$(scripts/publish-chart.sh --chart-path "$CHART_PATH" --version "$CHART_VERSION")"
+          printf '%s\n' "$output"
+          package_digest="$(sed -n 's/^packageDigest=//p' <<<"$output")"
+          digest="$(sed -n 's/^digest=//p' <<<"$output")"
+          [[ "$package_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::publisher returned an invalid package digest" >&2; exit 1; }
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::publisher returned an invalid OCI digest" >&2; exit 1; }
+          echo "package-digest=$package_digest" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Record immutable chart metadata
         env:
           CHART_NAME: ${{ steps.chart.outputs.name }}
           CHART_VERSION: ${{ steps.chart.outputs.version }}
           CHART_PATH: ${{ matrix.chart-path }}
-          CHART_DIGEST: ${{ steps.push.outputs.digest }}
-          PACKAGE_PATH: ${{ steps.package.outputs.path }}
-          PACKAGE_DIGEST: ${{ steps.package.outputs.digest }}
+          CHART_DIGEST: ${{ steps.publish.outputs.digest }}
+          PACKAGE_DIGEST: ${{ steps.publish.outputs.package-digest }}
         run: |
           set -euo pipefail
-          actual_package_digest="sha256:$(sha256sum "$PACKAGE_PATH" | awk '{print $1}')"
-          [ "$actual_package_digest" = "$PACKAGE_DIGEST" ] || { echo "::error::package changed after publication verification" >&2; exit 1; }
-          content_digest=$(scripts/rc-candidate.sh digest --bundle-root "$GITHUB_WORKSPACE" \
-            --bundle-ref "$GITHUB_SHA" --chart-path "$CHART_PATH")
           channel=$(awk '/^  inari.io\/release-channel:/ {gsub(/"/, "", $2); print $2; exit}' "$CHART_PATH/Chart.yaml")
-          lock_hash=$(awk '/^  inari.io\/candidate-lock-hash:/ {gsub(/"/, "", $2); print $2; exit}' "$CHART_PATH/Chart.yaml")
           channel=${channel:-stable}
-          promoted_candidate=""
-          promotion_receipt=""
-          if [ -f rc-promotion.lock.json ]; then
-            promoted_candidate=$(jq -r --arg name "$CHART_NAME" --arg version "$CHART_VERSION" \
-              'if .rcCharts[$name].stableVersion == $version then .sourceCandidateId // "" else "" end' rc-promotion.lock.json)
-            if [ -n "$promoted_candidate" ]; then
-              promotion_receipt=$(jq -r .receiptHash rc-promotion.lock.json)
-            fi
-          fi
           jq -cnS \
             --arg name "$CHART_NAME" \
             --arg version "$CHART_VERSION" \
@@ -196,12 +131,7 @@ jobs:
             --arg packageDigest "$PACKAGE_DIGEST" \
             --arg sourceSha "$GITHUB_SHA" \
             --arg channel "$channel" \
-            --arg lockHash "$lock_hash" \
-            --arg contentDigest "$content_digest" \
-            --arg promotedCandidate "$promoted_candidate" \
-            --arg promotionReceipt "$promotion_receipt" \
-            '{schemaVersion: 2, chart: $name, version: $version, digest: $digest, packageDigest: $packageDigest, sourceSha: $sourceSha, channel: $channel, lockHash: $lockHash, contentDigest: $contentDigest}
-              + if $promotedCandidate != "" then {promotedFrom: {candidateId: $promotedCandidate, receiptHash: $promotionReceipt}} else {} end' \
+            '{schemaVersion: 2, chart: $name, version: $version, digest: $digest, packageDigest: $packageDigest, sourceSha: $sourceSha, channel: $channel}' \
             > chart-release.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
