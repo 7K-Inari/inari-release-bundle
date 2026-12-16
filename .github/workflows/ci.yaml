@@ -95,7 +95,7 @@ jobs:
             scripts/e2e/load/provisioning-outbox.test.mjs
 
       - name: e2e diagnostics sanitizer unit tests
-        run: python3 -m unittest scripts/e2e/test_sanitize_diagnostics.py
+        run: python3 -m unittest scripts/e2e/test_sanitize_diagnostics.py scripts/e2e/test_argo_diagnostics_summary.py scripts/e2e/test_extract_argo_diagnostics.py
 
       - name: k6 load scenario inspection
         # Static init/options validation only: inspect never invokes a scenario's

@@ -122,21 +122,23 @@ are never re-resolved during env-prep, agent installation, or tunnel execution.
 Artifacts live in the Garage S3 bucket (`argo-workflows-artifacts`,
 `e2e/<workflow-uid>/...`) with bucket-lifecycle retention. Candidate JSON is
 also uploaded as a GitHub Actions artifact and shown in the PR/check summary.
-The `argo-diagnostics-<run-id>-<attempt>` GitHub artifact additionally exposes
-failed-pod native logs and declared failed-suite JUnit, plus exit-handler logs,
-manifest, candidate, and run-outcome JUnit through the existing secured Argo
-connection. Diagnostics upload precedes the candidate gate where practical, but
-**Argo's graph alone determines the gate**. Diagnostics collection, copy,
-sanitization, or upload failures emit visible warnings/degraded status without
-turning an otherwise successful Argo run red, and never suppress an Argo
-failure. The sanitizer runs from the exact `github.sha` `control-diagnostics`
-checkout, independently of the selected bundle ref. Sanitization before any
-upload remains mandatory: a bounded text-only sanitizer redacts
-credential-shaped content and rejects binary, linked, unreadable, oversized, or
-unresolved content; raw logs and rejected files are never uploaded, while other
-sanitized partial evidence remains available. Only numeric outcomes, counts,
-and report paths are printed to logs and the PR result. Pattern-based redaction
-cannot prove that every secret is detected, so review artifacts before sharing.
+The `argo-diagnostics-<run-id>-<attempt>` GitHub artifact additionally contains
+a reduced structured JSON with only failed/onExit node identity and phase plus
+the explicit `diagnostics-summary` output parameter. OnExit derives that
+parameter from collected JUnit and the known run outcome using bounded XML
+parsing, including failed/error test identities, sanitized bounded messages,
+suite counts, and truncation metadata. The full raw workflow, arbitrary
+parameters, and argo cp/native-log success are neither uploaded nor required.
+Diagnostics upload precedes the candidate gate where practical, but **Argo's
+graph alone determines the gate**. Diagnostics collection, copy, sanitization,
+or upload failures emit visible warnings/degraded status without turning an
+otherwise successful Argo run red, and never suppress an Argo failure. The
+sanitizer runs from the exact `github.sha` `control-diagnostics` checkout,
+independently of the selected bundle ref. Sanitization before any upload remains
+mandatory: raw logs and rejected files are never uploaded, while other sanitized
+partial evidence remains available. Only numeric outcomes, counts, and report
+paths are printed to logs and the PR result. Pattern-based redaction cannot
+prove that every secret is detected, so review artifacts before sharing.
 
 ## Flakiness containment
 

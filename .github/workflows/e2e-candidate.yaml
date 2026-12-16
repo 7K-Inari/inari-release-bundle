@@ -560,11 +560,15 @@ jobs:
           collection_failed=0
           node_count=0
           mkdir -p "$DIAG_ROOT/logs" "$DIAG_ROOT/artifacts"
-          if ! argo get -n inari-e2e "$WF" -o json > "$DIAG_ROOT/workflow.json" 2> "$DIAG_ROOT/workflow-get.stderr.log"; then
+          if ! argo get -n inari-e2e "$WF" -o json > "$RUNNER_TEMP/argo-workflow-full.json" 2> "$DIAG_ROOT/workflow-get.stderr.log"; then
             collection_failed=1
           fi
-          if [ ! -s "$DIAG_ROOT/workflow.json" ]; then
-            echo '{"status":{"nodes":{}}}' > "$DIAG_ROOT/workflow.json"
+          if [ ! -s "$RUNNER_TEMP/argo-workflow-full.json" ]; then
+            echo '{"metadata":{},"status":{"nodes":{},"phase":"Unknown"}}' > "$RUNNER_TEMP/argo-workflow-full.json"
+            collection_failed=1
+          fi
+          if ! python3 control-diagnostics/scripts/e2e/extract_argo_diagnostics.py --input "$RUNNER_TEMP/argo-workflow-full.json" --output "$DIAG_ROOT/workflow-reduced.json"; then
+            echo "reduced diagnostics extraction failed" >> "$DIAG_ROOT/collection-errors.log"
             collection_failed=1
           fi
 
@@ -590,7 +594,7 @@ jobs:
             for artifact_name in "${artifacts[@]}"; do
               if ! jq -e --arg node "$node_id" --arg name "$artifact_name" \
                 '.status.nodes[$node].outputs.artifacts // [] | any(.name == $name)' \
-                "$DIAG_ROOT/workflow.json" >/dev/null; then
+                "$RUNNER_TEMP/argo-workflow-full.json" >/dev/null; then
                 echo "$node_id has no declared $artifact_name output" >> "$DIAG_ROOT/collection-errors.log"
                 if [ "$template_name" = exit-handler ]; then collection_failed=1; fi
                 continue
@@ -618,9 +622,18 @@ jobs:
             echo "no failed pods or exit-handler pod found" >> "$DIAG_ROOT/collection-errors.log"
             collection_failed=1
           fi
+          diagnostics_summary_present=false
+          if [ -f "$DIAG_ROOT/workflow-reduced.json" ]; then
+            diagnostics_summary_present=$(jq -r '.diagnosticsSummary != null' "$DIAG_ROOT/workflow-reduced.json" || echo false)
+          fi
+          if [ "$diagnostics_summary_present" != true ]; then
+            echo "diagnostics summary output parameter is missing or invalid" >> "$DIAG_ROOT/collection-errors.log"
+            collection_failed=1
+          fi
           {
             echo "collection_failed=$collection_failed"
             echo "nodes_collected=$node_count"
+            echo "diagnostics_summary_present=$diagnostics_summary_present"
           } > "$DIAG_ROOT/collection-status.txt"
           echo "diagnostics collection: collection_failed=$collection_failed nodes_collected=$node_count"
           exit "$collection_failed"

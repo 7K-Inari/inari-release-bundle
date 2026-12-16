@@ -2679,6 +2679,21 @@ spec:
                 name: argo-workflows-s3-credentials
                 key: ACCESS_SECRET_KEY
               key: e2e/{{workflow.uid}}/playwright/junit-2-2.xml
+      volumes:
+        - name: work
+          emptyDir: {}
+      initContainers:
+        - name: clone-bundle
+          image: alpine/git:2.45.2
+          command: ["/bin/sh", "-c"]
+          args:
+            - git init -q /work && cd /work && git remote add origin https://github.com/7K-Inari/inari-release-bundle.git && git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD
+          env:
+            - name: REF
+              value: "{{workflow.parameters.charts-ref}}"
+          volumeMounts:
+            - name: work
+              mountPath: /work
       script:
         image: alpine:3.22
         command: [sh]
@@ -2692,6 +2707,7 @@ spec:
         source: |
           set -u
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
+          command -v python3 >/dev/null 2>&1 || apk add --no-cache python3 >/dev/null
           # The exit handler writes the same S3 key as resolve. Re-enrich the
           # original parameter so the final put cannot overwrite the resolver's
           # candidate.json with a copy that lacks Argo submission metadata.
@@ -2725,8 +2741,32 @@ spec:
           else
             echo '<?xml version="1.0" encoding="UTF-8"?><testsuite name="e2e.run" tests="1" failures="1"><testcase classname="e2e.run" name="workflow-outcome"><failure message="workflow {{workflow.status}}">Run ended in phase {{workflow.status}}; suite JUnits may be missing or partial. See Argo for node-level detail.</failure></testcase></testsuite>'               > /artifacts/out/run-outcome.xml
           fi
+
+          # The reduced summary travels as an output parameter, not an artifact
+          # download. It is deterministic, bounded, and derived only from the
+          # collected JUnit plus the known run outcome.
+          if ! python3 /work/scripts/e2e/argo_diagnostics_summary.py \
+            --junit-dir /junit \
+            --output /artifacts/out/diagnostics-summary.json \
+            --run-id "{{workflow.uid}}" \
+            --run-outcome "{{workflow.status}}" \
+            --candidate-id "$CANDIDATE_ID" \
+            --lock-hash "$LOCK_HASH"; then
+            echo "WARNING: diagnostics summary generation failed; emitting a bounded fallback"
+            jq -n \
+              --arg runId "{{workflow.uid}}" \
+              --arg runOutcome "{{workflow.status}}" \
+              --arg candidateId "$CANDIDATE_ID" \
+              --arg lockHash "$LOCK_HASH" \
+              '{schemaVersion: 1, runId: $runId, runOutcome: $runOutcome, candidateId: $candidateId, lockHash: $lockHash, suites: [], failedTests: [], truncated: false, omittedFailures: 0, omittedSuites: 0, generationError: true}' \
+              > /artifacts/out/diagnostics-summary.json
+          fi
           echo "== portable JUnit, candidate, and manifest evidence archived to S3"
       outputs:
+        parameters:
+          - name: diagnostics-summary
+            valueFrom:
+              path: /artifacts/out/diagnostics-summary.json
         artifacts:
           - name: candidate-json
             path: /artifacts/out/candidate.json
