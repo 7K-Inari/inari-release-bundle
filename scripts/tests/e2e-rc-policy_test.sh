@@ -83,9 +83,29 @@ diagnostics_sanitization_policy() {
   sanitize="$(grep -nF 'name: Sanitize Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
   upload="$(grep -nF 'name: Upload Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
   [ -n "$sanitize" ] && [ -n "$upload" ] && [ "$sanitize" -lt "$upload" ] &&
-    grep -Fq 'python3 scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"' <<< "$block" &&
+    grep -Fq 'python3 control-diagnostics/scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"' <<< "$block" &&
     grep -Fq 'path: argo-diagnostics-sanitized/' <<< "$block" &&
+    grep -Fq 'sanitization-status.txt' <<< "$block" &&
+    grep -Fq 'filesRejected' <<< "$block" &&
     ! grep -Fq 'path: argo-diagnostics/' <<< "$block"
+}
+diagnostics_control_checkout() {
+  local block checkout sanitize fixture
+  block="$(diagnostics_block)"
+  checkout="$(grep -nF 'path: control-diagnostics' .github/workflows/e2e-candidate.yaml | head -1 | cut -d: -f1)"
+  sanitize="$(grep -nF 'name: Sanitize Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
+  [ -n "$checkout" ] && [ -n "$sanitize" ] && [ "$checkout" -lt "$sanitize" ] &&
+    grep -Fq 'ref: ${{ github.sha }}' .github/workflows/e2e-candidate.yaml &&
+    grep -Fq 'python3 control-diagnostics/scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"' <<< "$block" || return 1
+
+  fixture=$(mktemp -d "$server_fixture_dir/control.XXXXXX")
+  mkdir -p "$fixture/selected/scripts/e2e" "$fixture/selected/control-diagnostics/scripts/e2e" "$fixture/raw"
+  cp scripts/e2e/sanitize_diagnostics.py "$fixture/selected/control-diagnostics/scripts/e2e/"
+  [ ! -e "$fixture/selected/scripts/e2e/sanitize_diagnostics.py" ] || return 1
+  printf 'HA(b): failed\nAuthorization: Bearer selected-bundle-secret\n' > "$fixture/raw/ginkgo.log"
+  (cd "$fixture/selected" && python3 control-diagnostics/scripts/e2e/sanitize_diagnostics.py --input "$fixture/raw" --output "$fixture/out") || return 1
+  ! grep -R -F -q 'selected-bundle-secret' "$fixture/out" &&
+    grep -Fq 'HA(b): failed' "$fixture/out/ginkgo.log"
 }
 upgrade_digest_validation() {
   local block
@@ -290,6 +310,7 @@ check "failed Argo diagnostics are collected and uploaded before the gate" bash 
 check "failed pod and onExit logs plus small evidence are captured through Argo" diagnostics_logs_and_artifacts
 check "Argo diagnostics upload is fail-closed and retained" diagnostics_upload_policy
 check "Argo diagnostics are sanitized before upload" diagnostics_sanitization_policy
+check "sanitizer runs from exact trusted control when selected bundle lacks it" diagnostics_control_checkout
 check "candidate gate requires successful diagnostics and sanitization" bash -c 'grep -Fq "DIAGNOSTICS_RESULT: \${{ steps.diagnostics.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "SANITIZE_RESULT: \${{ steps.sanitize.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$DIAGNOSTICS_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$SANITIZE_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml'
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
 check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
