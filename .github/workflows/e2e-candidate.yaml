@@ -617,7 +617,7 @@ jobs:
             | select(.value.type == "Pod")
             | select((.value.phase == "Failed" or .value.phase == "Error") or .value.templateName == "exit-handler")
             | [.value.id, .value.templateName] | @tsv
-          ' "$DIAG_ROOT/workflow.json")
+          ' "$RUNNER_TEMP/argo-workflow-full.json")
           if [ "$node_count" -eq 0 ]; then
             echo "no failed pods or exit-handler pod found" >> "$DIAG_ROOT/collection-errors.log"
             collection_failed=1

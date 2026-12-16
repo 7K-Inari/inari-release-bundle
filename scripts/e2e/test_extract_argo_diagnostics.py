@@ -67,6 +67,30 @@ class ExtractionTests(unittest.TestCase):
         self.assertNotIn("parameters", serialized)
         self.assertLessEqual(len(self.output.read_bytes()), 65536)
 
+    def test_generation_fallback_context_is_bounded_and_never_failed_spec_evidence(self):
+        fallback = dict(self.summary)
+        fallback.update({
+            "generationError": True,
+            "failedSpecEvidence": False,
+            "generationContext": {
+                "generatorExitCode": 126,
+                "pythonAvailable": "true",
+                "scriptAvailable": "false",
+                "junitDirectoryAvailable": "true",
+                "outputDirectoryAvailable": "true",
+                "outputDirectoryWritable": "true",
+                "errorClass": "script-unavailable",
+                "rawException": "do-not-copy",
+            },
+        })
+        self.write_workflow(node_summary_value=json.dumps(fallback), include_top_level=False)
+        result = extractor.extract_reduced(self.workflow, self.output)
+        self.assertFalse(result["diagnosticsSummary"]["failedSpecEvidence"])
+        self.assertEqual(126, result["diagnosticsSummary"]["generationContext"]["generatorExitCode"])
+        self.assertEqual("script-unavailable", result["diagnosticsSummary"]["generationContext"]["errorClass"])
+        self.assertNotIn("rawException", result["diagnosticsSummary"]["generationContext"])
+        self.assertNotIn("do-not-copy", json.dumps(result))
+
     def test_oversize_or_invalid_summary_is_excluded(self):
         self.write_workflow("x" * 40000)
         result = extractor.extract_reduced(self.workflow, self.output)

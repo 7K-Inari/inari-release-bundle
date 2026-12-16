@@ -157,6 +157,62 @@ diagnostics_output_parameter_policy() {
     grep -Fq 'node.get("templateName") != "exit-handler"' scripts/e2e/extract_argo_diagnostics.py &&
     grep -Fq 'conflicting-summary' scripts/e2e/extract_argo_diagnostics.py
 }
+diagnostics_onexit_mount_policy() {
+  local template=gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+  awk '
+    /^    - name: exit-handler$/ { found = 1 }
+    found && /^      script:$/ { script = 1 }
+    script && /volumeMounts:/ { mounted = 1; exit }
+    END { exit !(found && script && mounted) }
+  ' "$template" &&
+    grep -Fq 'generatorExitCode' "$template" &&
+    grep -Fq 'pythonAvailable' "$template" &&
+    grep -Fq 'scriptAvailable' "$template" &&
+    grep -Fq 'junitDirectoryAvailable' "$template" &&
+    grep -Fq 'outputDirectoryAvailable' "$template" &&
+    grep -Fq 'outputDirectoryWritable' "$template" &&
+    grep -Fq 'errorClass' "$template" &&
+    grep -Fq 'failedSpecEvidence: false' "$template"
+}
+diagnostics_collection_fixture() {
+  local fixture
+  fixture=$(mktemp -d "$server_fixture_dir/collection.XXXXXX")
+  mkdir -p "$fixture/bin" "$fixture/runner" "$fixture/control-diagnostics/scripts/e2e"
+  cp scripts/e2e/extract_argo_diagnostics.py scripts/e2e/sanitize_diagnostics.py "$fixture/control-diagnostics/scripts/e2e/"
+  awk '/- name: Collect failed Argo diagnostics$/{found=1} found && /^        run: \|$/{run=1;next} run && /^      - name: Sanitize Argo diagnostics$/{exit} run {sub(/^          /, ""); print}' .github/workflows/e2e-candidate.yaml > "$fixture/collect.sh"
+  cat > "$fixture/workflow.json" <<'JSON'
+{"metadata":{"name":"wf","uid":"uid-1"},"status":{"phase":"Failed","outputs":{"parameters":[]},"nodes":{"wf-ginkgo-123":{"id":"wf-ginkgo-123","type":"Pod","phase":"Failed","templateName":"ginkgo","outputs":{"artifacts":[{"name":"junit"}]}},"wf-exit-456":{"id":"wf-exit-456","type":"Pod","phase":"Succeeded","templateName":"exit-handler","outputs":{"parameters":[{"name":"diagnostics-summary","value":"{\"schemaVersion\":1,\"runId\":\"uid-1\",\"runOutcome\":\"Failed\",\"candidateId\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"lockHash\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"suites\":[],\"failedTests\":[],\"truncated\":false,\"omittedFailures\":0,\"omittedSuites\":0}"}],"artifacts":[{"name":"run-outcome-junit"},{"name":"manifest"},{"name":"candidate-json"}]}}}}}
+JSON
+  cat > "$fixture/bin/argo" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FAKE_ARGO_CALLS"
+command=$1
+shift
+case "$command" in
+  get) cat "$FAKE_WORKFLOW_JSON" ;;
+  logs) echo "native log for $4" ;;
+  cp)
+    output=$4
+    artifact=$8
+    mkdir -p "$output"
+    printf '<testsuite name="%s"/>\n' "$artifact" > "$output/$artifact.xml"
+    ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod 700 "$fixture/bin/argo"
+  export FAKE_ARGO_CALLS="$fixture/calls.log" FAKE_WORKFLOW_JSON="$fixture/workflow.json"
+  (cd "$fixture" && PATH="$fixture/bin:$PATH" RUNNER_TEMP="$fixture/runner" WF=wf DIAG_ROOT="$fixture/out" bash "$fixture/collect.sh") || return 1
+  [ -s "$fixture/out/workflow-reduced.json" ] || return 1
+  [ ! -e "$fixture/out/workflow.json" ] || return 1
+  grep -q '^collection_failed=0$' "$fixture/out/collection-status.txt" || return 1
+  grep -q '^nodes_collected=2$' "$fixture/out/collection-status.txt" || return 1
+  grep -q '^diagnostics_summary_present=true$' "$fixture/out/collection-status.txt" || return 1
+  [ "$(grep -c '^logs ' "$fixture/calls.log")" -eq 2 ] || return 1
+  [ "$(grep -c '^cp ' "$fixture/calls.log")" -eq 4 ] || return 1
+  [ ! -e "$fixture/out/collection-errors.log" ] || return 1
+}
 diagnostics_non_gating_policy() {
   local block gate
   block="$(diagnostics_block)"
@@ -400,6 +456,8 @@ check "Argo diagnostics upload is fail-closed and retained" diagnostics_upload_p
 check "Argo diagnostics are sanitized before upload" diagnostics_sanitization_policy
 check "sanitizer runs from exact trusted control when selected bundle lacks it" diagnostics_control_checkout
 check "onExit exposes bounded diagnostics summary as an output parameter" diagnostics_output_parameter_policy
+check "onExit script mounts trusted source and exposes safe generator context" diagnostics_onexit_mount_policy
+check "failed and onExit nodes reach actual log and artifact collection" diagnostics_collection_fixture
 check "diagnostics are visible but non-gating while Argo RC is authoritative" diagnostics_non_gating_policy
 check "submit semantics preserve Argo result across diagnostics outcomes" diagnostics_submit_semantics
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml

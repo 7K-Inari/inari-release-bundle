@@ -130,8 +130,11 @@ parsing, including failed/error test identities, sanitized bounded messages,
 suite counts, and truncation metadata. GitHub reads it from the onExit node's
 `outputs.parameters` (or an explicitly exported workflow-level `status.outputs`
 representation, never assumed); duplicate representations must be identical or
-the summary is rejected. The full raw workflow, arbitrary parameters, and argo
-cp/native-log success are neither uploaded nor required.
+the summary is rejected. A `generationError` fallback contains only bounded
+generator exit code, availability/writability flags, and a generic error class,
+with `failedSpecEvidence: false`; it is never failed-spec evidence. The full raw
+workflow, arbitrary parameters, and argo cp/native-log success are neither
+uploaded nor required.
 Diagnostics upload precedes the candidate gate where practical, but **Argo's
 graph alone determines the gate**. Diagnostics collection, copy, sanitization,
 or upload failures emit visible warnings/degraded status without turning an
