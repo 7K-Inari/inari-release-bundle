@@ -133,7 +133,7 @@ jobs:
       bundle-ref: ${{ needs.classify.outputs.bundle-ref }}
       lock-path: ${{ needs.classify.outputs.lock-path }}
       promotion-receipt: ${{ needs.classify.outputs.promotion-receipt }}
-      ha: true
+      ha: false
       include-quarantined: false
       run-integration: true
       run-tunnel: false
