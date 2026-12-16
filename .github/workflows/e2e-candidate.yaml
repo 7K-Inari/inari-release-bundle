@@ -541,6 +541,99 @@ jobs:
           argo get -n inari-e2e "$WF" 2>/dev/null | tail -30 || true
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           exit 0
+      - name: Collect failed Argo diagnostics
+        id: diagnostics
+        if: always() && steps.submit.outputs.wf-name != ''
+        env:
+          WF: ${{ steps.submit.outputs.wf-name }}
+          DIAG_ROOT: argo-diagnostics
+        run: |
+          set -uo pipefail
+          collection_failed=0
+          node_count=0
+          mkdir -p "$DIAG_ROOT/logs" "$DIAG_ROOT/artifacts"
+          if ! argo get -n inari-e2e "$WF" -o json > "$DIAG_ROOT/workflow.json" 2> "$DIAG_ROOT/workflow-get.stderr.log"; then
+            collection_failed=1
+          fi
+          if [ ! -s "$DIAG_ROOT/workflow.json" ]; then
+            echo '{"status":{"nodes":{}}}' > "$DIAG_ROOT/workflow.json"
+            collection_failed=1
+          fi
+
+          collect_node() {
+            local node_id=$1 template_name=$2 safe_node artifact_name
+            safe_node=$(printf '%s' "$node_id" | tr -c 'A-Za-z0-9._-' '_')
+            echo "collecting logs for $template_name pod $node_id"
+            if ! timeout 5m argo logs -n inari-e2e "$WF" "$node_id" -c main --no-color --timestamps \
+              > "$DIAG_ROOT/logs/$safe_node.log" 2> "$DIAG_ROOT/logs/$safe_node.stderr.log"; then
+              collection_failed=1
+            fi
+            if [ ! -s "$DIAG_ROOT/logs/$safe_node.log" ]; then
+              echo "no native log collected for $node_id" >> "$DIAG_ROOT/collection-errors.log"
+              collection_failed=1
+            fi
+
+            if [ "$template_name" = exit-handler ]; then
+              artifacts=(run-outcome-junit manifest candidate-json)
+            else
+              artifacts=(junit)
+            fi
+            mkdir -p "$DIAG_ROOT/artifacts/$safe_node"
+            for artifact_name in "${artifacts[@]}"; do
+              if ! jq -e --arg node "$node_id" --arg name "$artifact_name" \
+                '.status.nodes[$node].outputs.artifacts // [] | any(.name == $name)' \
+                "$DIAG_ROOT/workflow.json" >/dev/null; then
+                echo "$node_id has no declared $artifact_name output" >> "$DIAG_ROOT/collection-errors.log"
+                if [ "$template_name" = exit-handler ]; then collection_failed=1; fi
+                continue
+              fi
+              if ! timeout 5m argo cp -n inari-e2e "$WF" "$DIAG_ROOT/artifacts/$safe_node" \
+                --node-id "$node_id" --artifact-name "$artifact_name" \
+                >> "$DIAG_ROOT/artifacts/$safe_node/copy.log" 2>&1; then
+                echo "could not copy $artifact_name from $node_id" >> "$DIAG_ROOT/collection-errors.log"
+                collection_failed=1
+              fi
+            done
+          }
+
+          while IFS=$'\t' read -r node_id template_name; do
+            [ -n "$node_id" ] || continue
+            node_count=$((node_count + 1))
+            collect_node "$node_id" "$template_name"
+          done < <(jq -r '
+            .status.nodes // {} | to_entries[]
+            | select(.value.type == "Pod")
+            | select((.value.phase == "Failed" or .value.phase == "Error") or .value.templateName == "exit-handler")
+            | [.value.id, .value.templateName] | @tsv
+          ' "$DIAG_ROOT/workflow.json")
+          if [ "$node_count" -eq 0 ]; then
+            echo "no failed pods or exit-handler pod found" >> "$DIAG_ROOT/collection-errors.log"
+            collection_failed=1
+          fi
+          {
+            echo "collection_failed=$collection_failed"
+            echo "nodes_collected=$node_count"
+          } > "$DIAG_ROOT/collection-status.txt"
+          exit "$collection_failed"
+      - name: Sanitize Argo diagnostics
+        id: sanitize
+        if: always() && steps.submit.outputs.wf-name != ''
+        env:
+          DIAG_ROOT: argo-diagnostics
+          SANITIZED_ROOT: argo-diagnostics-sanitized
+        run: |
+          set -uo pipefail
+          umask 077
+          rm -rf "$SANITIZED_ROOT"
+          python3 scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"
+      - name: Upload Argo diagnostics
+        if: always() && steps.submit.outputs.wf-name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: argo-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: argo-diagnostics-sanitized/
+          retention-days: 14
+          if-no-files-found: error
       - name: Post final result
         if: always() && github.event_name == 'pull_request'
         env:
@@ -549,19 +642,26 @@ jobs:
           WF: ${{ steps.submit.outputs.wf-name }}
           WF_UID: ${{ steps.submit.outputs.wf-uid }}
           RC: ${{ steps.wait.outputs.rc }}
+          DIAGNOSTICS_RESULT: ${{ steps.diagnostics.conclusion }}
+          SANITIZE_RESULT: ${{ steps.sanitize.conclusion }}
         run: |
-          if [ -n "$WF" ] && [ "$RC" = 0 ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
+          if [ -n "$WF" ] && [ "$RC" = 0 ] && [ "$DIAGNOSTICS_RESULT" = success ] && [ "$SANITIZE_RESULT" = success ]; then result="✅ PASSED"; else result="❌ FAILED"; fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### E2E candidate result
           $result — \`$CANDIDATE_ID\`
           - Argo: https://argo-workflows.7kgroup.org/workflows/inari-e2e/$WF (UID \`$WF_UID\`)
           - S3 evidence: \`e2e/$WF_UID/\`
           - Actions artifacts: \`rc-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\` and \`rc-candidate-result-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\`
+          - Argo diagnostics: \`argo-diagnostics-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\`
           - Bundle SHA: \`$BUNDLE_SHA\`"
       - name: Candidate gate result
         if: always() && steps.submit.outputs.wf-name != ''
         env:
           RC: ${{ steps.wait.outputs.rc }}
-        run: exit "${RC:-1}"
+          DIAGNOSTICS_RESULT: ${{ steps.diagnostics.conclusion }}
+          SANITIZE_RESULT: ${{ steps.sanitize.conclusion }}
+        run: |
+          if [ "${RC:-1}" != 0 ]; then exit "$RC"; fi
+          [ "$DIAGNOSTICS_RESULT" = success ] && [ "$SANITIZE_RESULT" = success ]
 
   result:
     needs: [channel-state, resolve, server-integration, submit, kubectl-tunnel]

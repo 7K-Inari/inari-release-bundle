@@ -53,6 +53,40 @@ openbao_server() { grep -Fq 'addr: "http://openbao.openbao.svc.cluster.local:820
 upgrade_digest_validation_block() {
   sed -n '/- name: Validate immutable previous-stable upgrade images/,/- name: Resolve and record one immutable candidate/p' .github/workflows/e2e-candidate.yaml
 }
+diagnostics_block() {
+  sed -n '/- name: Collect failed Argo diagnostics/,/- name: Post final result/p' .github/workflows/e2e-candidate.yaml
+}
+diagnostics_logs_and_artifacts() {
+  local block
+  block="$(diagnostics_block)"
+  grep -Fq 'argo get -n inari-e2e "$WF" -o json' <<< "$block" &&
+    grep -Fq '.status.nodes // {}' <<< "$block" &&
+    grep -Fq 'argo logs -n inari-e2e "$WF" "$node_id" -c main --no-color --timestamps' <<< "$block" &&
+    grep -Fq 'templateName == "exit-handler"' <<< "$block" &&
+    grep -Fq 'argo cp -n inari-e2e "$WF"' <<< "$block" &&
+    grep -Fq -- '--artifact-name "$artifact_name"' <<< "$block" &&
+    grep -Fq 'run-outcome-junit' <<< "$block" &&
+    grep -Fq 'candidate-json' <<< "$block" &&
+    ! grep -Eq 'aws s3|s3api|mc cp|kubectl' <<< "$block"
+}
+diagnostics_upload_policy() {
+  local block
+  block="$(diagnostics_block)"
+  grep -Fq 'argo-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}' <<< "$block" &&
+    grep -Fq 'if-no-files-found: error' <<< "$block" &&
+    grep -Fq 'retention-days: 14' <<< "$block" &&
+    grep -Fq 'collection_failed=1' <<< "$block"
+}
+diagnostics_sanitization_policy() {
+  local block sanitize upload
+  block="$(diagnostics_block)"
+  sanitize="$(grep -nF 'name: Sanitize Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
+  upload="$(grep -nF 'name: Upload Argo diagnostics' .github/workflows/e2e-candidate.yaml | cut -d: -f1)"
+  [ -n "$sanitize" ] && [ -n "$upload" ] && [ "$sanitize" -lt "$upload" ] &&
+    grep -Fq 'python3 scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"' <<< "$block" &&
+    grep -Fq 'path: argo-diagnostics-sanitized/' <<< "$block" &&
+    ! grep -Fq 'path: argo-diagnostics/' <<< "$block"
+}
 upgrade_digest_validation() {
   local block
   block="$(upgrade_digest_validation_block)"
@@ -252,6 +286,11 @@ check "fresh-check chart hashes build package dependencies" grep -q '"dependency
 check "scheduled modes skip only when the RC channel is inactive" grep -q 'RC channel inactive' .github/workflows/e2e-candidate.yaml
 check "scheduled resolution depends on the channel-state gate" grep -q 'needs: channel-state' .github/workflows/e2e-candidate.yaml
 check "final candidate-result artifact is always uploaded after resolution" grep -q 'rc-candidate-result-${{ github.run_id }}-${{ github.run_attempt }}' .github/workflows/e2e-candidate.yaml
+check "failed Argo diagnostics are collected and uploaded before the gate" bash -c 'collect=$(grep -nF "name: Collect failed Argo diagnostics" .github/workflows/e2e-candidate.yaml | cut -d: -f1); upload=$(grep -nF "name: Upload Argo diagnostics" .github/workflows/e2e-candidate.yaml | cut -d: -f1); gate=$(grep -nF "name: Candidate gate result" .github/workflows/e2e-candidate.yaml | cut -d: -f1); [ -n "$collect" ] && [ -n "$upload" ] && [ -n "$gate" ] && [ "$collect" -lt "$upload" ] && [ "$upload" -lt "$gate" ]'
+check "failed pod and onExit logs plus small evidence are captured through Argo" diagnostics_logs_and_artifacts
+check "Argo diagnostics upload is fail-closed and retained" diagnostics_upload_policy
+check "Argo diagnostics are sanitized before upload" diagnostics_sanitization_policy
+check "candidate gate requires successful diagnostics and sanitization" bash -c 'grep -Fq "DIAGNOSTICS_RESULT: \${{ steps.diagnostics.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "SANITIZE_RESULT: \${{ steps.sanitize.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$DIAGNOSTICS_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$SANITIZE_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml'
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
 check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "console contract OpenAPI signature is verified by digest" grep -q 'CONTRACT_OPENAPI_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml

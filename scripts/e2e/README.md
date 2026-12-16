@@ -122,6 +122,16 @@ are never re-resolved during env-prep, agent installation, or tunnel execution.
 Artifacts live in the Garage S3 bucket (`argo-workflows-artifacts`,
 `e2e/<workflow-uid>/...`) with bucket-lifecycle retention. Candidate JSON is
 also uploaded as a GitHub Actions artifact and shown in the PR/check summary.
+The `argo-diagnostics-<run-id>-<attempt>` GitHub artifact additionally exposes
+failed-pod native logs and declared failed-suite JUnit, plus exit-handler logs,
+manifest, candidate, and run-outcome JUnit through the existing secured Argo
+connection. Diagnostics upload precedes the candidate gate and missing required
+diagnostics fail the submit job without suppressing partial evidence. A bounded
+text-only sanitizer redacts credential-shaped content before upload and rejects
+binary, linked, unreadable, oversized, or unresolved content; raw logs are never
+uploaded. Rejected files fail the gate while other sanitized partial evidence
+remains available. Pattern-based redaction cannot prove that every secret is
+detected, so review artifacts before sharing.
 
 ## Flakiness containment
 
