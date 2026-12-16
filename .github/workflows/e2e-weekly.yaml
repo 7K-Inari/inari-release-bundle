@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   candidate:
-    uses: ./.github/workflows/e2e-candidate.yaml
+    uses: 7K-Inari/inari-tests/.github/workflows/e2e-candidate.yaml@main
     with:
       channel: rc
       mode: weekly

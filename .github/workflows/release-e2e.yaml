@@ -126,7 +126,7 @@ jobs:
   candidate:
     if: needs.classify.outputs.run == 'true'
     needs: classify
-    uses: ./.github/workflows/e2e-candidate.yaml
+    uses: 7K-Inari/inari-tests/.github/workflows/e2e-candidate.yaml@main
     with:
       channel: ${{ needs.classify.outputs.channel }}
       mode: release

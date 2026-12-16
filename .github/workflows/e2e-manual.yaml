@@ -74,7 +74,7 @@ concurrency:
 
 jobs:
   candidate:
-    uses: ./.github/workflows/e2e-candidate.yaml
+    uses: 7K-Inari/inari-tests/.github/workflows/e2e-candidate.yaml@main
     with:
       channel: ${{ inputs.channel }}
       mode: ${{ inputs.mode }}
