@@ -54,7 +54,7 @@ upgrade_digest_validation_block() {
   sed -n '/- name: Validate immutable previous-stable upgrade images/,/- name: Resolve and record one immutable candidate/p' .github/workflows/e2e-candidate.yaml
 }
 diagnostics_block() {
-  sed -n '/- name: Collect failed Argo diagnostics/,/- name: Post final result/p' .github/workflows/e2e-candidate.yaml
+  sed -n '/- name: Collect failed Argo diagnostics/,/- name: Candidate gate result/p' .github/workflows/e2e-candidate.yaml
 }
 diagnostics_logs_and_artifacts() {
   local block
@@ -106,6 +106,82 @@ diagnostics_control_checkout() {
   (cd "$fixture/selected" && python3 control-diagnostics/scripts/e2e/sanitize_diagnostics.py --input "$fixture/raw" --output "$fixture/out") || return 1
   ! grep -R -F -q 'selected-bundle-secret' "$fixture/out" &&
     grep -Fq 'HA(b): failed' "$fixture/out/ginkgo.log"
+}
+diagnostics_step_block() {
+  awk -v id="$1" '
+    $0 ~ "^        id: " id "$" { found = 1 }
+    found && $0 ~ "^      - name: " { exit }
+    found { print }
+  ' .github/workflows/e2e-candidate.yaml
+}
+diagnostics_step_semantics() {
+  local execution=$1 step=$2 block
+  block="$(diagnostics_step_block "$step")"
+  if [ "$execution" = success ]; then
+    echo 'success success'
+  elif grep -Fq 'continue-on-error: true' <<< "$block"; then
+    echo 'failure success'
+  else
+    echo 'failure failure'
+  fi
+}
+candidate_gate_run() {
+  sed -n '/- name: Candidate gate result/,/^  result:/p' .github/workflows/e2e-candidate.yaml |
+    sed -n '/run: |/,/^  result:/p' | sed '1d;$d' | sed 's/^          //'
+}
+diagnostics_submit_conclusion() {
+  local argo_rc=$1 collection_execution=$2 sanitize_execution=$3 upload_execution=$4
+  local job=success step execution outcome conclusion gate_run
+  for step in diagnostics sanitize upload-diagnostics; do
+    case "$step" in
+      diagnostics) execution=$collection_execution ;;
+      sanitize) execution=$sanitize_execution ;;
+      upload-diagnostics) execution=$upload_execution ;;
+    esac
+    read -r outcome conclusion < <(diagnostics_step_semantics "$execution" "$step")
+    [ "$conclusion" = success ] || job=failure
+  done
+  if [ "$job" = failure ]; then return 2; fi
+  gate_run="$(candidate_gate_run)"
+  RC=$argo_rc bash -c "$gate_run"
+}
+diagnostics_non_gating_policy() {
+  local block gate
+  block="$(diagnostics_block)"
+  gate="$(sed -n '/- name: Candidate gate result/,/^  result:/p' .github/workflows/e2e-candidate.yaml)"
+  [ "$(grep -c 'continue-on-error: true' <<< "$block")" -ge 3 ] &&
+    grep -Fq 'steps.diagnostics.outcome' <<< "$block" &&
+    grep -Fq 'steps.sanitize.outcome' <<< "$block" &&
+    grep -Fq 'steps.upload-diagnostics.outcome' <<< "$block" &&
+    grep -Fq '::warning::Diagnostics degraded' <<< "$block" &&
+    ! grep -Fq 'steps.diagnostics.conclusion' <<< "$block" &&
+    ! grep -Fq 'steps.sanitize.conclusion' <<< "$block" &&
+    ! grep -Fq 'DIAGNOSTICS_RESULT' <<< "$gate" &&
+    ! grep -Fq 'SANITIZE_RESULT' <<< "$gate" &&
+    grep -Fq 'exit "${RC:-1}"' <<< "$gate"
+}
+diagnostics_submit_semantics() {
+  local rc fixture
+  rc=0
+  diagnostics_submit_conclusion 0 failure success success || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+
+  fixture=$(mktemp -d "$server_fixture_dir/non-gating.XXXXXX")
+  printf 'HA(b): failed\n' > "$fixture/ginkgo.log"
+  printf '\000\377' > "$fixture/rejected.bin"
+  rc=0
+  python3 scripts/e2e/sanitize_diagnostics.py --input "$fixture" --output "$fixture-out" || rc=$?
+  [ "$rc" -eq 1 ] && [ -s "$fixture-out/ginkgo.log" ] && [ ! -e "$fixture-out/rejected.bin" ] || return 1
+  rc=0
+  diagnostics_submit_conclusion 0 success failure success || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+
+  rc=0
+  diagnostics_submit_conclusion 1 success success success || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  rc=0
+  diagnostics_submit_conclusion 0 success success success || rc=$?
+  [ "$rc" -eq 0 ]
 }
 upgrade_digest_validation() {
   local block
@@ -311,7 +387,8 @@ check "failed pod and onExit logs plus small evidence are captured through Argo"
 check "Argo diagnostics upload is fail-closed and retained" diagnostics_upload_policy
 check "Argo diagnostics are sanitized before upload" diagnostics_sanitization_policy
 check "sanitizer runs from exact trusted control when selected bundle lacks it" diagnostics_control_checkout
-check "candidate gate requires successful diagnostics and sanitization" bash -c 'grep -Fq "DIAGNOSTICS_RESULT: \${{ steps.diagnostics.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "SANITIZE_RESULT: \${{ steps.sanitize.conclusion }}" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$DIAGNOSTICS_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml && grep -Fq "[ \"\$SANITIZE_RESULT\" = success ]" .github/workflows/e2e-candidate.yaml'
+check "diagnostics are visible but non-gating while Argo RC is authoritative" diagnostics_non_gating_policy
+check "submit semantics preserve Argo result across diagnostics outcomes" diagnostics_submit_semantics
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
 check "Argo revalidates the contract OpenAPI parameter" grep -q 'serverContractOpenApiDigest == \$contractdigest' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
 check "console contract OpenAPI signature is verified by digest" grep -q 'CONTRACT_OPENAPI_DIGEST' gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml

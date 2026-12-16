@@ -125,16 +125,18 @@ also uploaded as a GitHub Actions artifact and shown in the PR/check summary.
 The `argo-diagnostics-<run-id>-<attempt>` GitHub artifact additionally exposes
 failed-pod native logs and declared failed-suite JUnit, plus exit-handler logs,
 manifest, candidate, and run-outcome JUnit through the existing secured Argo
-connection. Diagnostics upload precedes the candidate gate and missing required
-diagnostics fail the submit job without suppressing partial evidence. The
-sanitizer runs from the exact `github.sha` `control-diagnostics` checkout,
-independently of the selected bundle ref. A bounded
-text-only sanitizer redacts credential-shaped content before upload and rejects
-binary, linked, unreadable, oversized, or unresolved content; raw logs are never
-uploaded. Rejected files fail the gate while other sanitized partial evidence
-remains available. Only numeric collection/sanitization counts and report paths
-are printed to the console. Pattern-based redaction cannot prove that every
-secret is detected, so review artifacts before sharing.
+connection. Diagnostics upload precedes the candidate gate where practical, but
+**Argo's graph alone determines the gate**. Diagnostics collection, copy,
+sanitization, or upload failures emit visible warnings/degraded status without
+turning an otherwise successful Argo run red, and never suppress an Argo
+failure. The sanitizer runs from the exact `github.sha` `control-diagnostics`
+checkout, independently of the selected bundle ref. Sanitization before any
+upload remains mandatory: a bounded text-only sanitizer redacts
+credential-shaped content and rejects binary, linked, unreadable, oversized, or
+unresolved content; raw logs and rejected files are never uploaded, while other
+sanitized partial evidence remains available. Only numeric outcomes, counts,
+and report paths are printed to logs and the PR result. Pattern-based redaction
+cannot prove that every secret is detected, so review artifacts before sharing.
 
 ## Flakiness containment
 
