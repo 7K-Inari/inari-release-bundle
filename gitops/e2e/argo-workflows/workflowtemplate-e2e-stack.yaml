@@ -2704,6 +2704,9 @@ spec:
             value: "{{workflow.parameters.candidate-lock-hash}}"
           - name: CANDIDATE_JSON
             value: "{{workflow.parameters.candidate-json}}"
+        volumeMounts:
+          - name: work
+            mountPath: /work
         source: |
           set -u
           command -v jq >/dev/null 2>&1 || apk add --no-cache jq >/dev/null
@@ -2743,22 +2746,59 @@ spec:
           fi
 
           # The reduced summary travels as an output parameter, not an artifact
-          # download. It is deterministic, bounded, and derived only from the
-          # collected JUnit plus the known run outcome.
-          if ! python3 /work/scripts/e2e/argo_diagnostics_summary.py \
-            --junit-dir /junit \
-            --output /artifacts/out/diagnostics-summary.json \
-            --run-id "{{workflow.uid}}" \
-            --run-outcome "{{workflow.status}}" \
-            --candidate-id "$CANDIDATE_ID" \
-            --lock-hash "$LOCK_HASH"; then
-            echo "WARNING: diagnostics summary generation failed; emitting a bounded fallback"
+          # download. Availability and generator failures emit only bounded,
+          # machine-safe context, never raw exceptions, environment values, or JUnit.
+          python_available=false
+          script_available=false
+          junit_directory_available=false
+          output_directory_available=false
+          output_directory_writable=false
+          generator_rc=0
+          errorClass=""
+          command -v python3 >/dev/null 2>&1 && python_available=true
+          [ -f /work/scripts/e2e/argo_diagnostics_summary.py ] && script_available=true
+          [ -d /junit ] && junit_directory_available=true
+          [ -d /artifacts/out ] && output_directory_available=true
+          [ -w /artifacts/out ] && output_directory_writable=true
+          if [ "$python_available" != true ]; then
+            generator_rc=127; errorClass=python-unavailable
+          elif [ "$script_available" != true ]; then
+            generator_rc=126; errorClass=script-unavailable
+          elif [ "$junit_directory_available" != true ]; then
+            generator_rc=125; errorClass=junit-directory-unavailable
+          elif [ "$output_directory_available" != true ]; then
+            generator_rc=124; errorClass=output-directory-unavailable
+          elif [ "$output_directory_writable" != true ]; then
+            generator_rc=123; errorClass=output-directory-not-writable
+          else
+            python3 /work/scripts/e2e/argo_diagnostics_summary.py \
+              --junit-dir /junit \
+              --output /artifacts/out/diagnostics-summary.json \
+              --run-id "{{workflow.uid}}" \
+              --run-outcome "{{workflow.status}}" \
+              --candidate-id "$CANDIDATE_ID" \
+              --lock-hash "$LOCK_HASH" || generator_rc=$?
+          fi
+          if [ "$generator_rc" -ne 0 ] || [ ! -s /artifacts/out/diagnostics-summary.json ]; then
+            [ -n "$errorClass" ] || errorClass=generator-exit-nonzero
+            if [ "$generator_rc" -eq 0 ]; then
+              generator_rc=122
+              errorClass=output-missing
+            fi
+            echo "WARNING: diagnostics summary generation failed exit=$generator_rc class=$errorClass; emitting bounded fallback"
             jq -n \
               --arg runId "{{workflow.uid}}" \
               --arg runOutcome "{{workflow.status}}" \
               --arg candidateId "$CANDIDATE_ID" \
               --arg lockHash "$LOCK_HASH" \
-              '{schemaVersion: 1, runId: $runId, runOutcome: $runOutcome, candidateId: $candidateId, lockHash: $lockHash, suites: [], failedTests: [], truncated: false, omittedFailures: 0, omittedSuites: 0, generationError: true}' \
+              --arg errorClass "$errorClass" \
+              --arg pythonAvailable "$python_available" \
+              --arg scriptAvailable "$script_available" \
+              --arg junitDirectoryAvailable "$junit_directory_available" \
+              --arg outputDirectoryAvailable "$output_directory_available" \
+              --arg outputDirectoryWritable "$output_directory_writable" \
+              --argjson generatorExitCode "$generator_rc" \
+              '{schemaVersion: 1, runId: $runId, runOutcome: $runOutcome, candidateId: $candidateId, lockHash: $lockHash, suites: [], failedTests: [], truncated: false, omittedFailures: 0, omittedSuites: 0, generationError: true, failedSpecEvidence: false, generationContext: {generatorExitCode: $generatorExitCode, pythonAvailable: $pythonAvailable, scriptAvailable: $scriptAvailable, junitDirectoryAvailable: $junitDirectoryAvailable, outputDirectoryAvailable: $outputDirectoryAvailable, outputDirectoryWritable: $outputDirectoryWritable, errorClass: $errorClass}}' \
               > /artifacts/out/diagnostics-summary.json
           fi
           echo "== portable JUnit, candidate, and manifest evidence archived to S3"

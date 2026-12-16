@@ -13,10 +13,14 @@ MAX_NODES = 32
 SUMMARY_KEYS = {
     "schemaVersion", "runId", "runOutcome", "candidateId", "lockHash",
     "suites", "failedTests", "truncated", "omittedFailures", "omittedSuites",
-    "outputTruncated", "generationError",
+    "outputTruncated", "generationError", "generationContext", "failedSpecEvidence",
 }
 SUITE_KEYS = {"name", "tests", "failures", "errors", "skipped", "parseError"}
 FAILED_TEST_KEYS = {"suite", "classname", "name", "kind", "message", "messageStatus"}
+GENERATION_CONTEXT_KEYS = {
+    "generatorExitCode", "pythonAvailable", "scriptAvailable",
+    "junitDirectoryAvailable", "outputDirectoryAvailable", "outputDirectoryWritable", "errorClass",
+}
 
 
 def _allowlisted_summary(value):
@@ -35,6 +39,11 @@ def _allowlisted_summary(value):
         {key: failed[key] for key in FAILED_TEST_KEYS if key in failed}
         for failed in failed_tests if isinstance(failed, dict)
     ]
+    if isinstance(value.get("generationContext"), dict):
+        summary["generationContext"] = {
+            key: value["generationContext"][key]
+            for key in GENERATION_CONTEXT_KEYS if key in value["generationContext"]
+        }
     return summary
 
 
