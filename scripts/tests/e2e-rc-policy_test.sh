@@ -60,7 +60,8 @@ diagnostics_logs_and_artifacts() {
   local block
   block="$(diagnostics_block)"
   grep -Fq 'argo get -n inari-e2e "$WF" -o json' <<< "$block" &&
-    grep -Fq '.status.nodes // {}' <<< "$block" &&
+    grep -Fq 'RUNNER_TEMP/argo-workflow-full.json' <<< "$block" &&
+    grep -Fq 'python3 control-diagnostics/scripts/e2e/extract_argo_diagnostics.py --input "$RUNNER_TEMP/argo-workflow-full.json" --output "$DIAG_ROOT/workflow-reduced.json"' <<< "$block" &&
     grep -Fq 'argo logs -n inari-e2e "$WF" "$node_id" -c main --no-color --timestamps' <<< "$block" &&
     grep -Fq 'templateName == "exit-handler"' <<< "$block" &&
     grep -Fq 'argo cp -n inari-e2e "$WF"' <<< "$block" &&
@@ -144,6 +145,17 @@ diagnostics_submit_conclusion() {
   if [ "$job" = failure ]; then return 2; fi
   gate_run="$(candidate_gate_run)"
   RC=$argo_rc bash -c "$gate_run"
+}
+diagnostics_output_parameter_policy() {
+  local template=gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml
+  grep -Fq 'name: diagnostics-summary' "$template" &&
+    grep -Fq 'path: /artifacts/out/diagnostics-summary.json' "$template" &&
+    grep -Fq 'valueFrom:' "$template" &&
+    grep -Fq 'python3 /work/scripts/e2e/argo_diagnostics_summary.py' "$template" &&
+    grep -Fq 'python3 control-diagnostics/scripts/e2e/extract_argo_diagnostics.py --input "$RUNNER_TEMP/argo-workflow-full.json" --output "$DIAG_ROOT/workflow-reduced.json"' .github/workflows/e2e-candidate.yaml &&
+    ! grep -Fq '> "$DIAG_ROOT/workflow.json"' .github/workflows/e2e-candidate.yaml &&
+    grep -Fq 'node.get("templateName") != "exit-handler"' scripts/e2e/extract_argo_diagnostics.py &&
+    grep -Fq 'conflicting-summary' scripts/e2e/extract_argo_diagnostics.py
 }
 diagnostics_non_gating_policy() {
   local block gate
@@ -387,6 +399,7 @@ check "failed pod and onExit logs plus small evidence are captured through Argo"
 check "Argo diagnostics upload is fail-closed and retained" diagnostics_upload_policy
 check "Argo diagnostics are sanitized before upload" diagnostics_sanitization_policy
 check "sanitizer runs from exact trusted control when selected bundle lacks it" diagnostics_control_checkout
+check "onExit exposes bounded diagnostics summary as an output parameter" diagnostics_output_parameter_policy
 check "diagnostics are visible but non-gating while Argo RC is authoritative" diagnostics_non_gating_policy
 check "submit semantics preserve Argo result across diagnostics outcomes" diagnostics_submit_semantics
 check "console contract OpenAPI digest reaches Argo" grep -q 'contract-openapi-digest' .github/workflows/e2e-candidate.yaml
