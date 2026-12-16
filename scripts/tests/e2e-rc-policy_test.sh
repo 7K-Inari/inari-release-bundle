@@ -154,7 +154,8 @@ diagnostics_output_parameter_policy() {
     grep -Fq 'python3 /work/scripts/e2e/argo_diagnostics_summary.py' "$template" &&
     grep -Fq 'python3 control-diagnostics/scripts/e2e/extract_argo_diagnostics.py --input "$RUNNER_TEMP/argo-workflow-full.json" --output "$DIAG_ROOT/workflow-reduced.json"' .github/workflows/e2e-candidate.yaml &&
     ! grep -Fq '> "$DIAG_ROOT/workflow.json"' .github/workflows/e2e-candidate.yaml &&
-    grep -Fq 'diagnosticsSummaryError' scripts/e2e/extract_argo_diagnostics.py
+    grep -Fq 'node.get("templateName") != "exit-handler"' scripts/e2e/extract_argo_diagnostics.py &&
+    grep -Fq 'conflicting-summary' scripts/e2e/extract_argo_diagnostics.py
 }
 diagnostics_non_gating_policy() {
   local block gate

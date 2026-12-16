@@ -127,8 +127,11 @@ a reduced structured JSON with only failed/onExit node identity and phase plus
 the explicit `diagnostics-summary` output parameter. OnExit derives that
 parameter from collected JUnit and the known run outcome using bounded XML
 parsing, including failed/error test identities, sanitized bounded messages,
-suite counts, and truncation metadata. The full raw workflow, arbitrary
-parameters, and argo cp/native-log success are neither uploaded nor required.
+suite counts, and truncation metadata. GitHub reads it from the onExit node's
+`outputs.parameters` (or an explicitly exported workflow-level `status.outputs`
+representation, never assumed); duplicate representations must be identical or
+the summary is rejected. The full raw workflow, arbitrary parameters, and argo
+cp/native-log success are neither uploaded nor required.
 Diagnostics upload precedes the candidate gate where practical, but **Argo's
 graph alone determines the gate**. Diagnostics collection, copy, sanitization,
 or upload failures emit visible warnings/degraded status without turning an

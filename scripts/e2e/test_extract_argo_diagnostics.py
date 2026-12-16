@@ -29,20 +29,23 @@ class ExtractionTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def write_workflow(self, summary_value=None):
+    def write_workflow(self, summary_value=None, node_summary_value=None, include_top_level=True):
         if summary_value is None:
             summary_value = json.dumps(self.summary)
+        parameters = [{"name": "candidate-json", "value": "unrelated-secret-value"}]
+        if include_top_level:
+            parameters.insert(0, {"name": "diagnostics-summary", "value": summary_value})
+        exit_node = {"id": "exit-pod", "type": "Pod", "phase": "Succeeded", "templateName": "exit-handler", "secret": "do-not-copy"}
+        if node_summary_value is not None:
+            exit_node["outputs"] = {"parameters": [{"name": "diagnostics-summary", "value": node_summary_value}]}
         document = {
             "metadata": {"name": "e2e-stack-test", "uid": "uid-123", "labels": {"secret": "do-not-copy"}},
             "status": {
                 "phase": "Failed",
-                "outputs": {"parameters": [
-                    {"name": "diagnostics-summary", "value": summary_value},
-                    {"name": "candidate-json", "value": "unrelated-secret-value"},
-                ]},
+                "outputs": {"parameters": parameters},
                 "nodes": {
                     "failed-pod": {"id": "failed-pod", "type": "Pod", "phase": "Failed", "templateName": "ginkgo", "secret": "do-not-copy"},
-                    "exit-pod": {"id": "exit-pod", "type": "Pod", "phase": "Succeeded", "templateName": "exit-handler", "secret": "do-not-copy"},
+                    "exit-pod": exit_node,
                     "other-pod": {"id": "other-pod", "type": "Pod", "phase": "Succeeded", "templateName": "playwright", "secret": "do-not-copy"},
                 },
             },
@@ -70,6 +73,32 @@ class ExtractionTests(unittest.TestCase):
         self.assertIsNone(result["diagnosticsSummary"])
         self.assertEqual("invalid-summary", result["diagnosticsSummaryError"])
         self.assertNotIn("x" * 1000, json.dumps(result))
+
+    def test_node_scoped_summary_is_used_without_top_level_outputs(self):
+        self.write_workflow(node_summary_value=json.dumps(self.summary), include_top_level=False)
+        result = extractor.extract_reduced(self.workflow, self.output)
+        self.assertEqual("rollout", result["diagnosticsSummary"]["failedTests"][0]["name"])
+        self.assertNotIn("unrelated-secret-value", json.dumps(result))
+
+    def test_identical_top_level_and_node_summary_is_supported(self):
+        encoded = json.dumps(self.summary, sort_keys=True)
+        self.write_workflow(summary_value=encoded, node_summary_value=encoded)
+        result = extractor.extract_reduced(self.workflow, self.output)
+        self.assertEqual("rollout", result["diagnosticsSummary"]["failedTests"][0]["name"])
+
+    def test_conflicting_top_level_and_node_summary_fails_closed(self):
+        other = dict(self.summary)
+        other["runOutcome"] = "Succeeded"
+        self.write_workflow(summary_value=json.dumps(self.summary), node_summary_value=json.dumps(other))
+        result = extractor.extract_reduced(self.workflow, self.output)
+        self.assertIsNone(result["diagnosticsSummary"])
+        self.assertEqual("conflicting-summary", result["diagnosticsSummaryError"])
+
+    def test_malformed_node_summary_fails_closed(self):
+        self.write_workflow(node_summary_value='{"schemaVersion":1,"runId":', include_top_level=False)
+        result = extractor.extract_reduced(self.workflow, self.output)
+        self.assertIsNone(result["diagnosticsSummary"])
+        self.assertEqual("invalid-summary", result["diagnosticsSummaryError"])
 
     def test_missing_summary_is_explicit_not_raw_fallback(self):
         self.write_workflow()

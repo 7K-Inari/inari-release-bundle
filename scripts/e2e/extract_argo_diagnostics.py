@@ -57,10 +57,18 @@ def extract_reduced(workflow_path, output_path):
 
     parameters = (status.get("outputs") or {}).get("parameters") or []
     summary_values = [entry.get("value") for entry in parameters if entry.get("name") == "diagnostics-summary"]
+    for node in (status.get("nodes") or {}).values():
+        if not isinstance(node, dict) or node.get("templateName") != "exit-handler":
+            continue
+        node_parameters = (node.get("outputs") or {}).get("parameters") or []
+        summary_values.extend(entry.get("value") for entry in node_parameters if entry.get("name") == "diagnostics-summary")
+
     diagnostics_summary = None
     diagnostics_error = None
-    if len(summary_values) != 1:
+    if not summary_values:
         diagnostics_error = "missing-summary"
+    elif any(value != summary_values[0] for value in summary_values[1:]):
+        diagnostics_error = "conflicting-summary"
     else:
         raw = summary_values[0]
         try:
