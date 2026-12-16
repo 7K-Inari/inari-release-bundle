@@ -2,8 +2,8 @@
 
 Release bundle for the Inari platform: the core Helm charts
 (`charts/inari-platform`, `charts/inari-server`, `charts/inari-console`),
-GitOps composition and end-to-end testing for the platform
-cluster (ArgoCD Application definitions in `gitops/`), day-0 bootstrap and
+GitOps composition for the platform cluster (ArgoCD Application
+definitions in `gitops/`), day-0 bootstrap and
 backup/restore/DR tooling (plan §6 #10, §9 M0).
 
 Stack: ArgoCD (App-of-Apps-style sync waves) + Helm charts released as OCI.
@@ -67,8 +67,11 @@ See [docs/backup-restore.md](docs/backup-restore.md).
 
 ```sh
 make lint    # helm lint + chart-testing + gitops manifest validation
-make test    # helm-unittest
 ```
+
+Shared chart and release validation lives in `7K-Inari/inari-tests`; run
+`make -C ../inari-tests test-charts` from a sibling checkout when developing
+locally. The bundle's `verify.yaml` is the thin CI caller.
 
 All charts are published as OCI artifacts to `oci://ghcr.io/7k-inari/charts`
 by `release.yaml` (release-please tags `<chart>-vX.Y.Z`). The old

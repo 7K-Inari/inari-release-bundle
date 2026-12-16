@@ -1,9 +1,8 @@
 CHART_DIR := charts/inari-platform
-CHART_DIRS := $(wildcard charts/*)
 GITOPS_DIR := gitops
 BACKUP_DIR ?= ./backups
 
-.PHONY: dev-up dev-down backup restore dr-drill lint lint-gitops ct-upgrade test package clean
+.PHONY: dev-up dev-down backup restore dr-drill lint lint-gitops ct-upgrade package clean
 
 dev-up: ## Create the kind cluster and install the platform stack via gitops/
 	./scripts/bootstrap.sh
@@ -28,9 +27,6 @@ lint: ## helm lint + chart-testing lint + gitops manifest validation
 lint-gitops: ## Validate gitops/ manifests (kustomize builds of the in-repo overlays)
 	kubectl kustomize $(GITOPS_DIR)/operators/keycloak-operator > /dev/null
 	kubectl kustomize $(GITOPS_DIR)/operators/crossplane-provider-keycloak > /dev/null
-
-test: ## helm-unittest suite
-	helm unittest $(CHART_DIRS)
 
 ct-upgrade: ## ct install --upgrade: install each changed chart at main's revision, then upgrade to the working-tree revision (ct.yaml sets upgrade: true). Needs a kind cluster + ct v3
 	ct install --config ct.yaml

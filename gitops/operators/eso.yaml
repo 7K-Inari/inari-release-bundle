@@ -1,6 +1,6 @@
 # External Secrets Operator — hub prerequisite: the platform's secret
 # delivery path (e.g. postgresql.auth.existingSecret, OIDC client secrets)
-# assumes ESO. Pin must match scripts/e2e/stack/suite/provision.go
+# assumes ESO. Pin must match inari-tests/scripts/e2e/stack/suite/provision.go
 # esoChartVersion (guarded by TestGitOpsPinParity).
 apiVersion: argoproj.io/v1alpha1
 kind: Application

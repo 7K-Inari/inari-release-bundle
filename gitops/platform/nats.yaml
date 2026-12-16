@@ -1,7 +1,7 @@
 # NATS (JetStream) — internal event bus (ADR-0014). Obligatory: inari-server
 # refuses to boot without it (outbox relay → stream INARI_OUTBOX, per-handler
 # durable consumer groups). 3-node cluster (JetStream meta-group quorum,
-# R=3 streams) mirroring scripts/e2e/stack/testdata/nats-values.yaml; the
+# R=3 streams) mirroring inari-tests/scripts/e2e/stack/testdata/nats-values.yaml; the
 # StatefulSet scales 1→3 online and the meta group expands in place.
 apiVersion: argoproj.io/v1alpha1
 kind: Application

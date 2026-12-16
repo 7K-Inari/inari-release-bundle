@@ -3,7 +3,7 @@
 # CertIssuer facade CRD is retired — operator sunset Phase 4). Tenant-cluster
 # installs are first-class addons (multi-repo GitOps feature), never hub
 # gitops.
-# Pin must match scripts/e2e/stack/suite/provision.go certManagerChartVersion
+# Pin must match inari-tests/scripts/e2e/stack/suite/provision.go certManagerChartVersion
 # (guarded by TestGitOpsPinParity).
 apiVersion: argoproj.io/v1alpha1
 kind: Application

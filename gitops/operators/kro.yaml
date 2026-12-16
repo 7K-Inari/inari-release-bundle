@@ -3,7 +3,7 @@
 # replaces the operator's TenantNamespace CRD (decision D6); the RGD itself
 # ships via gitops/platform/platform-rgd.yaml (wave 1).
 # OCI chart — same source pattern as the ghcr.io/7k-inari/charts apps.
-# Pin must match scripts/e2e/stack/suite/provision.go kroChartVersion
+# Pin must match inari-tests/scripts/e2e/stack/suite/provision.go kroChartVersion
 # (guarded by TestGitOpsPinParity).
 apiVersion: argoproj.io/v1alpha1
 kind: Application

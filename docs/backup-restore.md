@@ -104,7 +104,7 @@ unless `--keep` is passed.
 The legacy procedures above are logical, kind-based M0 drills. The persistent
 **inari-e2e** environment instead uses the CNPG Barman Cloud plugin and a
 semaphore-coordinated Argo WorkflowTemplate in
-`gitops/e2e/argo-workflows/workflowtemplate-e2e-nightly-reset.yaml`. The two
+`inari-tests/gitops/e2e/argo-workflows/workflowtemplate-e2e-nightly-reset.yaml`. The two
 mechanisms have different evidence contracts; a logical-drill result is not a
 CNPG physical-restore result.
 
