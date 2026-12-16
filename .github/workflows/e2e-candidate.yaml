@@ -430,6 +430,13 @@ jobs:
       UPGRADE_FROM_CONSOLE_IMAGE: ${{ inputs.upgrade-from-console-image }}
       UPGRADE_FROM_CONSOLE_IMAGE_DIGEST: ${{ inputs.upgrade-from-console-image-digest }}
     steps:
+      - name: Checkout trusted diagnostics control
+        # The candidate may be an older bundle. Diagnostics control always comes
+        # from the exact reusable-workflow SHA (PR merge ref or main), never a branch.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: control-diagnostics
       - name: Install argo CLI
         run: |
           curl -sfL -o argo.gz https://github.com/argoproj/argo-workflows/releases/download/v4.1.6/argo-linux-amd64.gz
@@ -614,6 +621,7 @@ jobs:
             echo "collection_failed=$collection_failed"
             echo "nodes_collected=$node_count"
           } > "$DIAG_ROOT/collection-status.txt"
+          echo "diagnostics collection: collection_failed=$collection_failed nodes_collected=$node_count"
           exit "$collection_failed"
       - name: Sanitize Argo diagnostics
         id: sanitize
@@ -625,7 +633,22 @@ jobs:
           set -uo pipefail
           umask 077
           rm -rf "$SANITIZED_ROOT"
-          python3 scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT"
+          mkdir -p "$SANITIZED_ROOT"
+          sanitize_rc=0
+          python3 control-diagnostics/scripts/e2e/sanitize_diagnostics.py --input "$DIAG_ROOT" --output "$SANITIZED_ROOT" || sanitize_rc=$?
+          files_sanitized=0
+          files_rejected=unknown
+          if [ -f "$SANITIZED_ROOT/sanitization-report.json" ]; then
+            files_sanitized=$(jq -r '.filesSanitized // 0' "$SANITIZED_ROOT/sanitization-report.json")
+            files_rejected=$(jq -r '.filesRejected // "unknown"' "$SANITIZED_ROOT/sanitization-report.json")
+          fi
+          {
+            echo "sanitization_failed=$sanitize_rc"
+            echo "files_sanitized=$files_sanitized"
+            echo "files_rejected=$files_rejected"
+          } > "$SANITIZED_ROOT/sanitization-status.txt"
+          echo "diagnostics sanitization: files_sanitized=$files_sanitized files_rejected=$files_rejected status=$SANITIZED_ROOT/sanitization-status.txt"
+          exit "$sanitize_rc"
       - name: Upload Argo diagnostics
         if: always() && steps.submit.outputs.wf-name != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
