@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0-rc.4](https://github.com/7K-Inari/inari-release-bundle/compare/inari-console-v0.6.0-rc.3...inari-console-v0.6.0-rc.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **inari-server:** refresh stable release v4.1.6 ([1ffffde](https://github.com/7K-Inari/inari-release-bundle/commit/1ffffde2a637541be0f629dee3bdb518ec1ae9fc))
+* **inari-server:** refresh stable release v4.1.7 ([657b418](https://github.com/7K-Inari/inari-release-bundle/commit/657b418c6dc0f6938092062d621ac334a1f9d9eb))
+
 ## [0.6.0-rc.3](https://github.com/7K-Inari/inari-release-bundle/compare/inari-console-v0.6.0-rc.2...inari-console-v0.6.0-rc.3) (2026-12-15)
 
 
