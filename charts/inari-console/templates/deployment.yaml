@@ -34,7 +34,7 @@ spec:
             - |
               set -e
               mkdir -p /work /html
-              oras pull "$BUNDLE" -o /work
+              oras pull "$BUNDLE" -o /work{{ if .Values.bundle.pullSecret }} --registry-config /etc/oras/config.json{{ end }}
               tar -xzf /work/inari-ui-bundle.tar.gz -C /html
               printf 'window.__INARI_CONFIG__ = { keycloakUrl: "%s", keycloakRealm: "%s", keycloakClientId: "%s", apiBaseUrl: "%s" };\n' \
                 "$KEYCLOAK_URL" "$KEYCLOAK_REALM" "$KEYCLOAK_CLIENT_ID" "$API_BASE_URL" > /html/config.js
@@ -43,6 +43,11 @@ spec:
               mountPath: /html
             - name: work
               mountPath: /work
+            {{- if .Values.bundle.pullSecret }}
+            - name: bundle-registry-auth
+              mountPath: /etc/oras
+              readOnly: true
+            {{- end }}
       containers:
         - name: nginx
           image: "{{ .Values.image.nginxRepository }}:{{ .Values.image.nginxTag }}"
@@ -78,3 +83,11 @@ spec:
         - name: nginx-conf
           configMap:
             name: {{ include "inari-console.fullname" . }}-nginx
+        {{- if .Values.bundle.pullSecret }}
+        - name: bundle-registry-auth
+          secret:
+            secretName: {{ .Values.bundle.pullSecret | quote }}
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        {{- end }}
