@@ -28,9 +28,21 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: keycloak-config-cli
           image: {{ .Values.keycloak.realmSync.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           env:
             - name: KEYCLOAK_URL
               value: {{ include "platform-config.keycloakBaseUrl" . | quote }}
@@ -55,7 +67,11 @@ spec:
           volumeMounts:
             - name: realm
               mountPath: /config
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: tmp
+          emptyDir: {}
         - name: realm
           configMap:
             name: {{ include "platform-config.fullname" . }}-realm-sync

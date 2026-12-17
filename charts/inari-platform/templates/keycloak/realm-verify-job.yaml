@@ -23,9 +23,21 @@ spec:
         {{- include "platform-config.componentLabels" (dict "root" . "component" "keycloak") | nindent 8 }}
     spec:
       restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: verify
           image: curlimages/curl:8.10.1
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           env:
             - name: KC_BASE
               value: {{ include "platform-config.keycloakBaseUrl" . | quote }}

@@ -24,10 +24,22 @@ spec:
     spec:
       serviceAccountName: {{ include "inari-server.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: kubeproxy
           image: "{{ .Values.kubeproxy.image.repository }}:{{ .Values.kubeproxy.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.kubeproxy.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: {{ .Values.kubeproxy.service.port }}

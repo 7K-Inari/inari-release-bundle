@@ -165,6 +165,34 @@ nats:
   url: ""
   # JetStream replica count for the INARI_OUTBOX stream.
   streamReplicas: 1
+  # Disable the unhardened utility pod by default; in-cluster verification
+  # environments can opt in with equivalent restricted security contexts.
+  natsBox:
+    enabled: false
+  podTemplate:
+    merge:
+      spec:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          fsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+  reloader:
+    merge:
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+  promExporter:
+    merge:
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
   # Subchart settings (single-node JetStream, small PVC — dev posture).
   config:
     jetstream:
@@ -175,6 +203,11 @@ nats:
           size: 1Gi
   container:
     merge:
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
       resources:
         requests:
           cpu: 50m
