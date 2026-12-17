@@ -72,7 +72,7 @@ canonicalize_package() {
     -xzf "$input" -C "$unpack"
   (
     cd "$unpack"
-    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' -cf - . | gzip -n > "$output"
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' -cf - "$CHART_NAME" | gzip -n > "$output"
   )
 }
 
