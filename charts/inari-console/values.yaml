@@ -7,7 +7,7 @@
 replicaCount: 1
 bundle:
   repository: ghcr.io/7k-inari/inari-ui-bundle
-  tag: 2.2.0
+  tag: 2.2.1
   # Optional existing kubernetes.io/dockerconfigjson Secret for private OCI pulls.
   pullSecret: ""
 keycloakUrl: http://localhost:8080
