@@ -71,7 +71,7 @@ A component hotfix follows its owning repository's normal stable release process
 `.github/workflows/release-e2e.yaml` is a thin caller for `7K-Inari/inari-tests/.github/workflows/release-smoke.yaml`. It:
 
 - runs only for same-repository release-please PRs or an explicit full-SHA repair dispatch;
-- resolves the selected commit directly, with no lock or receipt input;
+- resolves the selected bundle and test-control commits directly, with no lock or receipt input;
 - runs source-pinned server integration;
 - submits `mode=release`, `ha=false`, and `include-quarantined=false` to the existing persistent Argo environment;
 - requires digest verification and exact candidate/parameter agreement;
@@ -81,11 +81,10 @@ HA remains out of the normal release gate. Any separately scheduled HA, load, fu
 
 Candidate and result artifacts are:
 
-- `release-candidate-<run>-<attempt>`: exact resolved components, source commits, chart versions, and OCI digests;
-- `release-candidate-result-<run>-<attempt>`: conclusion, integration result, candidate/head/run identity, Argo name/UID, S3 prefix, and evidence hashes;
-- `argo-diagnostics-<run>-<attempt>`: bounded, sanitized summaries only.
+- `release-candidate-<run>-<attempt>`: exact resolved components, source commits, chart versions, OCI digests, and the test-control commit;
+- `release-candidate-result-<run>-<attempt>`: conclusion, integration result, candidate/head/test-control/run identity, Argo name/UID, S3 prefix, and evidence hashes.
 
-Raw workflow JSON and raw failure logs are not uploaded. Diagnostics collection, sanitization, or upload degradation is visible but non-gating; Argo's graph determines the gate. Review sanitized artifacts before sharing because pattern-based redaction cannot prove that every secret is detected.
+Native candidate, JUnit, and Playwright evidence remains in Argo/S3. GitHub receives only candidate/result summaries and links; raw workflow JSON and failure logs are not uploaded. Argo's graph determines the gate.
 
 ## Read-only preflight
 

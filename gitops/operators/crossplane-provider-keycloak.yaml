@@ -2,7 +2,7 @@
 # Keycloak Admin API, replacing the operator's KeycloakRealm/KeycloakClient
 # CRDs (sunset decision D1, Phase 3). Kustomize overlay in this repo so the
 # Provider CR lands after Crossplane's CRDs (wave -3).
-# The package pin must match inari-tests/scripts/e2e/stack/suite/provision.go
+# The package pin must match inari-tests/scripts/e2e/stack/suite/pins.go
 # providerKeycloakVersion (guarded by TestGitOpsPinParity).
 # The ClusterProviderConfig is rendered by charts/inari-platform-graphs
 # (gitops/platform/platform-rgd.yaml, wave 1) with credentials from the

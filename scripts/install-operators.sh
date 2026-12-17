@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Imperative operator install used by the e2e golden-path suite
-# (inari-tests/scripts/e2e/stack/suite/provide.go). New production installs get the
+# (inari-tests/scripts/e2e/stack/suite/pins.go). New production installs get the
 # operators from ArgoCD Applications (gitops/operators/).
 #
 # Installs the cluster operators the inari-platform chart assumes:

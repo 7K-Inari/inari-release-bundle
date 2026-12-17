@@ -9,14 +9,7 @@ on:
         description: Full bundle commit to validate
         required: true
         type: string
-      channel:
-        type: choice
-        options: [rc, stable]
-        default: rc
-      smoke:
-        description: Reserved for the release smoke caller
-        type: boolean
-        default: false
+
 
 permissions:
   contents: read
@@ -28,10 +21,9 @@ concurrency:
 
 jobs:
   validate:
-    uses: 7K-Inari/inari-tests/.github/workflows/bundle-verify.yaml@main
+    uses: 7K-Inari/inari-tests/.github/workflows/bundle-verify.yaml@690084f38e01118db71f2f71fc85265694afe974
     with:
       bundle-ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.bundle-ref }}
-      channel: ${{ inputs.channel || 'rc' }}
-      smoke: ${{ inputs.smoke || false }}
+      tests-ref: 690084f38e01118db71f2f71fc85265694afe974
     secrets:
       ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}

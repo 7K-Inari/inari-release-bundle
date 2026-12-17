@@ -11,7 +11,7 @@
 #
 # Multi-source: the helm chart does NOT bundle the DNSEndpoint CRD, so the
 # second source applies the upstream CRD manifests pinned at the chart's
-# appVersion tag. Pins must match inari-tests/scripts/e2e/stack/suite/provision.go
+# appVersion tag. Pins must match inari-tests/scripts/e2e/stack/suite/pins.go
 # (externalDNSChartVersion / externalDNSAppVersion; TestGitOpsPinParity).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
