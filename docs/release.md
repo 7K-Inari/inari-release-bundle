@@ -104,13 +104,13 @@ Preflight performs shell/Helm checks, deployment-drift audit, direct candidate r
 
 `release.yaml` and `edge.yml` call `scripts/publish-chart.sh`. For each chart/version the publisher:
 
-1. packages the chart and records `packageDigest`, the SHA-256 of the actual Helm package bytes;
-2. pulls the target version first;
-3. fails on an existing version with different bytes;
-4. treats an identical existing version as idempotent, never as a new publication;
-5. propagates uncertain registry/read errors instead of treating them as absence;
+1. packages the chart with normalized non-semantic archive metadata and records `packageDigest`, the SHA-256 of the selected package bytes;
+2. pulls the target version first and compares canonical chart content, including for legacy non-deterministic Helm packages;
+3. fails on an existing version with different chart content;
+4. treats equivalent existing content as idempotent and preserves its original package bytes/digest, never as a new publication;
+5. recognizes only explicit registry absence responses and propagates DNS, authentication, throttling, ambiguous HTTP, and other uncertain errors;
 6. never overwrites or retags an existing OCI version;
-7. pulls after an actual push and requires byte equality before recording the OCI manifest digest.
+7. pulls after an actual push and requires exact byte equality before recording the OCI manifest digest.
 
 `packageDigest` and the OCI manifest `digest` are operational publication evidence. They are not a normalized chart-content identity and must not be used to waive E2E or promote an RC to stable.
 
