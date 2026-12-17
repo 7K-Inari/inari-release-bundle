@@ -83,11 +83,11 @@ jobs:
   candidate:
     if: needs.classify.outputs.run == 'true'
     needs: classify
-    uses: 7K-Inari/inari-tests/.github/workflows/release-smoke.yaml@12c2f2e5145899caa4286f53765659d790f70179
+    uses: 7K-Inari/inari-tests/.github/workflows/release-smoke.yaml@b29a8737eb892aec41dee9246450d50b2aedbb78
     with:
       channel: ${{ needs.classify.outputs.channel }}
       bundle-ref: ${{ needs.classify.outputs.bundle-ref }}
-      tests-ref: 12c2f2e5145899caa4286f53765659d790f70179
+      tests-ref: b29a8737eb892aec41dee9246450d50b2aedbb78
       run-integration: true
     secrets:
       ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}
