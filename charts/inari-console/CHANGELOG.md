@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0-rc.5](https://github.com/7K-Inari/inari-release-bundle/compare/inari-console-v0.6.0-rc.4...inari-console-v0.6.0-rc.5) (2026-12-17)
+
+
+### Features
+
+* **console:** support private OCI bundle registries ([#244](https://github.com/7K-Inari/inari-release-bundle/issues/244)) ([5ed1fc2](https://github.com/7K-Inari/inari-release-bundle/commit/5ed1fc2a8a950510e0c7c22746d92240e4b3ec72))
+
+
+### Bug Fixes
+
+* **inari-console:** refresh stable release v2.2.1 ([76fe52a](https://github.com/7K-Inari/inari-release-bundle/commit/76fe52a0eefd2f8dbd6c90f4ca104d84100afd52))
+
 ## [0.6.0-rc.4](https://github.com/7K-Inari/inari-release-bundle/compare/inari-console-v0.6.0-rc.3...inari-console-v0.6.0-rc.4) (2026-12-16)
 
 
