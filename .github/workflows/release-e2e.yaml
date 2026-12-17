@@ -1,31 +1,23 @@
 name: release-e2e
 
-# Exact stable or RC Release-PR gate. Component main/edge state is never an
-# input. The shared workflow resolves one immutable set, runs source-pinned
-# integration, submits Argo, and reports the candidate/result to this PR.
+# Thin stable/RC Release-PR gate. The selected chart commit is the candidate;
+# components are resolved as ordinary stable releases by the external workflow.
 on:
   pull_request:
     types: [opened, reopened, synchronize]
   workflow_dispatch:
     inputs:
       channel:
-        description: Explicit repair channel
+        description: Release validation channel
         type: choice
         options: [rc, stable]
         default: rc
       bundle-ref:
-        description: Full bundle commit; required for stable, optional for a published matching RC
-        required: false
-        type: string
-        default: ""
-      lock-path:
-        description: Reviewed RC lock path
+        description: Full bundle commit to validate
         required: true
         type: string
-        default: rc-candidate.lock.json
 
 permissions:
-  actions: read
   contents: read
   packages: read
   pull-requests: write
@@ -41,13 +33,10 @@ jobs:
       run: ${{ steps.classify.outputs.run }}
       channel: ${{ steps.classify.outputs.channel }}
       bundle-ref: ${{ steps.classify.outputs.bundle-ref }}
-      lock-path: ${{ steps.classify.outputs.lock-path }}
-      promotion-receipt: ${{ steps.classify.outputs.promotion-receipt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
-          fetch-depth: 0
       - name: Classify the release-please PR channel
         id: classify
         env:
@@ -58,7 +47,6 @@ jobs:
           REPO: ${{ github.repository }}
           DISPATCH_CHANNEL: ${{ inputs.channel }}
           DISPATCH_REF: ${{ inputs.bundle-ref }}
-          DISPATCH_LOCK: ${{ inputs.lock-path }}
         run: |
           set -euo pipefail
           out() { printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; }
@@ -67,7 +55,6 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then
             channel=$DISPATCH_CHANNEL
             bundle_ref=$DISPATCH_REF
-            lock_path=$DISPATCH_LOCK
           else
             if [ "$HEAD_REPO" != "$REPO" ]; then
               echo "fork PR: skipping without secrets"
@@ -83,59 +70,24 @@ jobs:
             if [[ "$version" =~ $rc ]]; then channel=rc;
             elif [[ "$version" =~ $stable ]]; then channel=stable;
             else
-              # Continue into the shared workflow so its early supersession step
-              # stops stale Argo runs; resolver validation then fails closed.
               echo "::error::mixed or invalid chart version $version"
               channel=invalid
             fi
             bundle_ref=$HEAD_SHA
-            lock_path="rc-candidate.lock.json"
           fi
-
-          promotion_receipt=""
-          if [ "$channel" = rc ] && [ -f rc-promotion.lock.json ]; then
-            echo "::error::an RC revision cannot reuse a completed/stale promotion receipt"
-            channel=invalid
-          elif [ "$channel" = stable ] && [ -f rc-promotion.lock.json ]; then
-            promotion_complete=false
-            completed_version=$(jq -r '.rcCharts["inari-server"].stableVersion // ""' rc-promotion.lock.json)
-            if [[ "$completed_version" =~ $stable ]] \
-              && git rev-parse --verify --quiet "inari-server-v${completed_version}^{commit}" >/dev/null; then
-              # Once that exact stable promotion is tagged, later ordinary
-              # stable Release PRs retain their independent strict stable path.
-              promotion_complete=true
-            elif [[ ! "$completed_version" =~ $stable ]]; then
-              echo "::error::invalid stable base in promotion receipt"
-              channel=invalid
-            fi
-            if [ "$channel" = stable ] && [ "$promotion_complete" = false ]; then
-              [ -f rc-candidate.lock.json ] || { echo "::error::promotion lock is missing"; channel=invalid; }
-              promotion_receipt="rc-promotion.lock.json"
-            fi
-          fi
+          [[ "$bundle_ref" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::bundle-ref must be a full commit"; exit 1; }
           out "run=true"
           out "channel=$channel"
           out "bundle-ref=$bundle_ref"
-          out "lock-path=$lock_path"
-          if [ -n "$promotion_receipt" ]; then
-            out "promotion-receipt=rc-promotion.lock.json"
-          else
-            out "promotion-receipt="
-          fi
 
   candidate:
     if: needs.classify.outputs.run == 'true'
     needs: classify
-    uses: ./.github/workflows/e2e-candidate.yaml
+    uses: 7K-Inari/inari-tests/.github/workflows/release-smoke.yaml@12c2f2e5145899caa4286f53765659d790f70179
     with:
       channel: ${{ needs.classify.outputs.channel }}
-      mode: release
       bundle-ref: ${{ needs.classify.outputs.bundle-ref }}
-      lock-path: ${{ needs.classify.outputs.lock-path }}
-      promotion-receipt: ${{ needs.classify.outputs.promotion-receipt }}
-      ha: true
-      include-quarantined: false
+      tests-ref: 12c2f2e5145899caa4286f53765659d790f70179
       run-integration: true
-      run-tunnel: false
     secrets:
       ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}

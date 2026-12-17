@@ -88,19 +88,13 @@ jobs:
         with:
           version: v4.3.1
 
-      - name: Package chart at edge version
-        run: |
-          if grep -q '^dependencies:' "$CHART_PATH/Chart.yaml"; then
-            helm dependency build "$CHART_PATH"
-          fi
-          mkdir -p dist
-          helm package "$CHART_PATH" --version "$EDGE_VERSION" -d dist
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
 
       - name: Login to ghcr.io
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Push chart as OCI artifact
-        run: helm push "dist/$(basename "$CHART_PATH")-${EDGE_VERSION}.tgz" oci://ghcr.io/7k-inari/charts
+      - name: Publish chart at edge version with collision checks
+        run: scripts/publish-chart.sh --chart-path "$CHART_PATH" --version "$EDGE_VERSION"
 
       - name: Create edge prerelease
         env:

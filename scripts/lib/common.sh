@@ -22,7 +22,6 @@ RELEASE="${RELEASE:-inari}"
 CHART_DIR="${CHART_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../charts/inari-platform" && pwd)}"
 GITOPS_DIR="${GITOPS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../gitops" && pwd)}"
 PG_CLUSTER="${PG_CLUSTER:-postgresql}"
-CHAINSAW_DIR="${CHAINSAW_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../e2e/chainsaw" && pwd)}"
 
 kubectl_ns() { kubectl --namespace "$NAMESPACE" "$@"; }
 
@@ -75,22 +74,80 @@ pg_dump_db() { # db outfile — plain-format pg_dump from the CNPG primary
     pg_dump -U postgres --clean --if-exists --no-owner --no-privileges "$1" > "$2"
 }
 
-# Run the declarative chainsaw assertions (scripts/e2e/chainsaw/) — the
-# replacement for the retired lib/verify.sh. Callers pass test sets relative
-# to CHAINSAW_DIR (e.g. `verify_chainsaw bootstrap` or
-# `verify_chainsaw bootstrap dr` post-restore). JUnit XML (one testcase per
-# Test) lands in E2E_CHAINSAW_REPORT_DIR (default: gitignored reports/).
-verify_chainsaw() { # test-set...
-  local report_dir="${E2E_CHAINSAW_REPORT_DIR:-$CHAINSAW_DIR/reports}"
-  mkdir -p "$report_dir"
-  local args=() set
-  for set in "$@"; do args+=(--test-dir "$CHAINSAW_DIR/$set"); done
-  log "verifying stack via chainsaw (sets: $*)"
-  chainsaw test --config "$CHAINSAW_DIR/.chainsaw.yaml" \
-    "${args[@]}" \
-    --values "$CHAINSAW_DIR/values/expected.yaml" \
-    --namespace "$NAMESPACE" \
-    --report-format XML --report-name junit --report-path "$report_dir" \
-    || die "chainsaw verification failed (sets: $*) — report: $report_dir/junit.xml"
+# Self-contained day-0 smoke assertions. Bootstrap must never require Inari,
+# a sibling checkout, or a second assertion framework to install Inari.
+verify_stack_bootstrap() {
+  require kubectl
+  wait_statefulset keycloak 600s
+  wait_statefulset nats 600s
+  wait_deployment nats-box 300s
+  wait_deployment openfga 300s
+  wait_cnpg_cluster "$PG_CLUSTER" 600
+
+  local instances ready
+  instances=$(kubectl_ns get cluster.postgresql.cnpg.io "$PG_CLUSTER" -o jsonpath='{.spec.instances}')
+  ready=$(kubectl_ns get cluster.postgresql.cnpg.io "$PG_CLUSTER" -o jsonpath='{.status.readyInstances}')
+  [[ "$instances" = "$ready" && -n "$instances" ]] \
+    || die "CNPG cluster $PG_CLUSTER has $ready/$instances ready instances"
+
+  kubectl_ns wait --for=condition=Ready keycloak.k8s.keycloak.org/keycloak --timeout=300s
+  kubectl_ns wait --for=condition=Done keycloakrealmimport.k8s.keycloak.org/inari-realm-inari --timeout=300s
+
+  local expected_range expected_recommended actual_range actual_recommended
+  expected_range=$(sed -n '/^agent:/,/^[^[:space:]]/p' "$CHART_DIR/values.yaml" \
+    | sed -n 's/^  supportedRange:[[:space:]]*"\([^"]*\)".*$/\1/p' | head -1)
+  expected_recommended=$(sed -n '/^agent:/,/^[^[:space:]]/p' "$CHART_DIR/values.yaml" \
+    | sed -n 's/^  recommended:[[:space:]]*"\([^"]*\)".*$/\1/p' | head -1)
+  actual_range=$(kubectl_ns get configmap inari-agent-compat -o jsonpath='{.data.supportedRange}')
+  actual_recommended=$(kubectl_ns get configmap inari-agent-compat -o jsonpath='{.data.recommended}')
+  [[ -n "$expected_range" && "$actual_range" = "$expected_range" ]] \
+    || die "agent supportedRange does not match the platform chart"
+  [[ -n "$expected_recommended" && "$actual_recommended" = "$expected_recommended" ]] \
+    || die "agent recommendation does not match the platform chart"
+
+  local databases expected_databases
+  databases=$(pg_exec -Atc "SELECT datname FROM pg_database WHERE datname IN ('inari','keycloak','openfga') ORDER BY 1")
+  expected_databases=$(printf 'inari\nkeycloak\nopenfga')
+  [[ "$databases" = "$expected_databases" ]] \
+    || die "expected databases inari/keycloak/openfga, got: ${databases:-<none>}"
+
+  local nats_ip
+  nats_ip=$(kubectl_ns get pod nats-0 -o jsonpath='{.status.podIP}')
+  [[ -n "$nats_ip" ]] || die "could not get nats-0 pod IP"
+  kubectl_ns exec deployment/nats-box -- curl -sfS "http://${nats_ip}:8222/jsz" >/dev/null
+
+  kubectl_ns run "inari-verify-realm-$$" --rm -i --restart=Never \
+    --image=curlimages/curl:8.10.1 --quiet -- \
+    -fsS --retry 30 --retry-delay 5 --retry-all-errors \
+    http://keycloak-service:8080/realms/inari >/dev/null
+  kubectl_ns run "inari-verify-openfga-$$" --rm -i --restart=Never \
+    --image=curlimages/curl:8.10.1 --quiet -- \
+    -fsS --retry 12 --retry-delay 5 --retry-all-errors \
+    http://openfga:8080/healthz >/dev/null
+}
+
+verify_stack_dr() {
+  require kubectl jq
+  local realms tables
+  realms=$(pg_exec -d keycloak -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM realm WHERE name='inari'")
+  [[ "$realms" = "1" ]] || die "expected one restored Keycloak realm row, got ${realms:-<none>}"
+  tables=$(pg_exec -d inari -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
+  [[ "$tables" =~ ^[0-9]+$ && "$tables" -gt 0 ]] || die "no public application tables after restore"
+  if ! kubectl_ns exec deployment/nats-box -- curl -sfS http://openfga:8080/stores \
+    | jq -e '.stores[] | select(.name == "inari")' >/dev/null; then
+    die "OpenFGA store 'inari' missing after restore"
+  fi
+}
+
+verify_stack() { # bootstrap and/or dr
+  local set
+  for set in "$@"; do
+    log "verifying stack ($set)"
+    case "$set" in
+      bootstrap) verify_stack_bootstrap ;;
+      dr) verify_stack_dr ;;
+      *) die "unknown stack verification set: $set" ;;
+    esac
+  done
   log "smoke check passed: platform stack is healthy"
 }

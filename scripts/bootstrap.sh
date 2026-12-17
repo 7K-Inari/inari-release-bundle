@@ -16,7 +16,7 @@ source "$SCRIPT_DIR/lib/common.sh"
 SKIP_KIND=false
 [[ "${1:-}" == "--skip-kind" ]] && SKIP_KIND=true
 
-require kubectl chainsaw
+require kubectl
 $SKIP_KIND || require kind
 
 if ! $SKIP_KIND; then
@@ -85,7 +85,7 @@ for app in "${OPTIONAL_APPS[@]}"; do
   fi
 done
 
-verify_chainsaw bootstrap
+verify_stack bootstrap
 
 log "bootstrap complete."
 log "  Keycloak admin console: kubectl -n $NAMESPACE port-forward svc/keycloak-service 8080:8080"

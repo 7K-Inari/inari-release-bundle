@@ -2,7 +2,7 @@
 # (Keycloak admin secret) arrives with W1-2 / Phase 3 — the Provider reports
 # Healthy without configuration.
 # Package pin must match providerKeycloakVersion in
-# scripts/e2e/stack/suite/provision.go (guarded by TestGitOpsPinParity).
+# inari-tests/scripts/e2e/stack/suite/pins.go (guarded by TestGitOpsPinParity).
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:

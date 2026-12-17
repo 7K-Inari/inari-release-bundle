@@ -2,7 +2,7 @@
 # D1). Hosts provider-keycloak (wave -2) and, later, the Keycloak
 # realm/client managed resources that replace the operator's
 # KeycloakRealm/KeycloakClient CRDs (Phase 3).
-# Pin must match scripts/e2e/stack/suite/provision.go crossplaneChartVersion
+# Pin must match inari-tests/scripts/e2e/stack/suite/pins.go crossplaneChartVersion
 # (guarded by TestGitOpsPinParity).
 apiVersion: argoproj.io/v1alpha1
 kind: Application

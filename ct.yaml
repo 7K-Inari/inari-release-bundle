@@ -22,7 +22,7 @@ check-version-increment: false
 # Local: `make ct-upgrade` (needs a kind cluster). PR-gate execution is
 # deferred — the install-test job that would run it is `if: false` by
 # maintainer decision (2026-10-31, provider-keycloak health wedge); flipping
-# the gate on is tracked as a follow-up, see docs/e2e/test-taxonomy.md §3.
+# the gate on is a separately reviewed follow-up, not normal PR feedback.
 upgrade: true
 helm-extra-args: --timeout 600s
 debug: true

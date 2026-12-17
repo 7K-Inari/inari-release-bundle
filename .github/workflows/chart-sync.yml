@@ -3,9 +3,7 @@ name: chart-sync
 # Receives appversion-bump dispatches from server/UI after their ordinary stable
 # release pipelines publish. Manual dispatch also repairs server/console and
 # advances the stable agent recommendation (agent has no publisher dispatch).
-# While the bundle RC channel is active, the pin, complete schema-v2 lock, and
-# every chart lock-hash annotation advance in one commit. Release-please owns
-# all chart versions and generates the next immutable RC revision.
+# Only stable component pins change; release-please owns every chart version.
 #
 # Uses a repository-scoped GitHub App installation token: a GITHUB_TOKEN push
 # would not re-trigger release-please.yml or the generated Release PR checks.
@@ -83,24 +81,14 @@ jobs:
         env:
           CHART: ${{ steps.in.outputs.chart }}
           VERSION: ${{ steps.in.outputs.version }}
-        # This edits server/console appVersion, console bundle.tag, or the
-        # platform's agent.recommended. Same-version dispatches remain useful:
-        # the next step can repair stale RC lock metadata.
+        # This edits only server/console appVersion, console bundle.tag, or the
+        # platform's agent.recommended. A fully identical result is a no-op.
         run: scripts/chart-sync-bump.sh "$CHART" "$VERSION"
 
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
-        with:
-          version: v4.3.1
-      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
-      - uses: mikefarah/yq@f2944b823f84906a127dbd29e4c2a3e60c4e550e # v4.54.3
-
-      - name: Refresh active RC lock
+      - name: Check stable pin changes
         id: refresh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          rc_active=false
           paths=(
             charts/inari-server/Chart.yaml
             charts/inari-console/Chart.yaml
@@ -109,26 +97,9 @@ jobs:
             charts/inari-platform/values.yaml
             charts/inari-platform-graphs/Chart.yaml
           )
-          if jq -e '.prerelease == true' release-please-config.json >/dev/null; then
-            rc_active=true
-            server=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' charts/inari-server/Chart.yaml)
-            console=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' charts/inari-console/Chart.yaml)
-            agent=$(sed -n '/^agent:/,/^[a-z]/p' charts/inari-platform/values.yaml \
-              | awk '/^  recommended:/ {gsub(/"/, "", $2); print $2; exit}')
-            # Resolution fails before the sole commit/push step if any stable
-            # release, source SHA, digest, contract, or agent chart is invalid.
-            scripts/rc-candidate.sh lock \
-              --bundle-root "$GITHUB_WORKSPACE" \
-              --server "$server" --console "$console" --agent "$agent" \
-              --output rc-candidate.lock.json
-            paths+=(rc-candidate.lock.json)
-          fi
           changed=false
           if [ -n "$(git status --porcelain -- "${paths[@]}")" ]; then changed=true; fi
-          {
-            echo "changed=$changed"
-            echo "rc-active=$rc_active"
-          } >> "$GITHUB_OUTPUT"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
       - name: Commit and push atomically
         if: steps.refresh.outputs.changed == 'true'
@@ -136,20 +107,17 @@ jobs:
           CHART: ${{ steps.in.outputs.chart }}
           VERSION: ${{ steps.in.outputs.version }}
           BASE_SHA: ${{ steps.base.outputs.sha }}
-          RC_ACTIVE: ${{ steps.refresh.outputs.rc-active }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add charts/inari-server/Chart.yaml charts/inari-console/Chart.yaml charts/inari-platform/Chart.yaml charts/inari-platform-graphs/Chart.yaml
           git add charts/inari-console/values.yaml charts/inari-platform/values.yaml
-          if [ "$RC_ACTIVE" = true ]; then git add rc-candidate.lock.json; fi
           git diff --cached --quiet && { echo "no staged refresh"; exit 0; }
           git commit -m "fix($CHART): refresh stable release v$VERSION"
 
           # Concurrency serializes this workflow, but other main commits can
-          # still land. Discard this runner-only commit rather than rebasing a
-          # potentially newer channel state or overwriting a newer lock.
+          # still land. Never rebase over newer channel or component-pin state.
           git fetch origin main
           remote=$(git rev-parse origin/main)
           [ "$remote" = "$BASE_SHA" ] || { echo "::error::main moved during chart sync; rerun against the newest main (nothing pushed)"; exit 1; }

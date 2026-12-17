@@ -64,7 +64,7 @@ log "restoring backup $ARCHIVE"
 "$SCRIPT_DIR/restore.sh" "$ARCHIVE"
 
 log "verifying restored state"
-verify_chainsaw bootstrap dr
+verify_stack bootstrap dr
 
 log "DR DRILL PASSED: backup restored and verified on a fresh cluster"
 if $KEEP; then

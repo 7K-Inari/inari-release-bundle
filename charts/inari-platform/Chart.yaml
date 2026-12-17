@@ -21,5 +21,3 @@ maintainers:
 
 annotations:
   inari.io/release-channel: "rc"
-  inari.io/candidate-lock-hash: "sha256:8152ba3513be2ec0eef08dfefbb35b77cb5ffca6b42efc066d0fbbff72a5b509"
-  inari.io/package-provenance: "exact-source-deterministic-v1"
