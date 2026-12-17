@@ -81,3 +81,52 @@ tests:
       - equal:
           path: spec.template.spec.initContainers[0].image
           value: ghcr.io/oras-project/oras:v1.3.0
+
+  - it: leaves registry authentication disabled by default
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: '--registry-config'
+      - notContains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: bundle-registry-auth
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: bundle-registry-auth
+
+  - it: mounts an existing docker config for private Harbor bundle pulls
+    set:
+      bundle:
+        repository: harbor.7kgroup.org/7kgroup/inari-ui-bundle
+        tag: test-e2e-20261216T151700Z-11afc6c
+        pullSecret: harbor-docker-pull
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: BUNDLE
+            value: harbor.7kgroup.org/7kgroup/inari-ui-bundle:test-e2e-20261216T151700Z-11afc6c
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'oras pull "\$BUNDLE" -o /work --registry-config /etc/oras/config\.json'
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: bundle-registry-auth
+            mountPath: /etc/oras
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: bundle-registry-auth
+            secret:
+              secretName: harbor-docker-pull
+              items:
+                - key: .dockerconfigjson
+                  path: config.json
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: bundle-registry-auth
