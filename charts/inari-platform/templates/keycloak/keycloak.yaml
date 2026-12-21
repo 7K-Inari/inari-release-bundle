@@ -73,6 +73,8 @@ spec:
                   path: login/resources/css/inari.css
                 - key: icon-inari.svg
                   path: login/resources/img/icon-inari.svg
+                - key: inari.js
+                  path: login/resources/js/inari.js
                 - key: Geist-Variable.woff2
                   path: login/resources/fonts/Geist-Variable.woff2
                 - key: GeistMono-Variable.woff2

@@ -1,6 +1,7 @@
 # Inari Keycloak theme sources
 
-The custom presentation in `login/resources/css/inari.css` is maintained by Inari.
+The custom presentation in `login/resources/css/inari.css` and the accessible
+label association in `login/resources/js/inari.js` are maintained by Inari.
 The following files are vendored verbatim from the MIT-licensed
 `7k-design-system` npm package:
 

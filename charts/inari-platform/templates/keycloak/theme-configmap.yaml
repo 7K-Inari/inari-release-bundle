@@ -18,6 +18,8 @@ data:
     {{- .Files.Get "files/theme/inari/login/resources/css/inari.css" | nindent 4 }}
   icon-inari.svg: |-
     {{- .Files.Get "files/theme/inari/login/resources/img/icon-inari.svg" | nindent 4 }}
+  inari.js: |-
+    {{- .Files.Get "files/theme/inari/login/resources/js/inari.js" | nindent 4 }}
 binaryData:
   {{- (.Files.Glob "files/theme/inari/login/resources/fonts/*").AsSecrets | nindent 2 }}
 {{- end }}

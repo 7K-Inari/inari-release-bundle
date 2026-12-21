@@ -190,7 +190,8 @@ html.login-pf body#keycloak-bg {
   outline-offset: 2px;
 }
 
-.login-pf .pf-v5-c-form-control:focus-within::before {
+.login-pf .pf-v5-c-form-control:focus-within::before,
+.login-pf .pf-v5-c-form-control:focus-within::after {
   border-color: var(--border-focus);
 }
 
