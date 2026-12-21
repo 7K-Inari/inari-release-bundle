@@ -52,7 +52,7 @@ fi
 # Waves -3/-2 are core: KRO/Crossplane carry the platform resource
 # architecture (parent plan D1/D6); cert-manager/ExternalDNS/ESO serve the
 # native resources rendered hub-side.
-CORE_APPS=(cert-manager external-dns external-secrets crossplane cnpg keycloak-operator kro crossplane-provider-keycloak platform-config nats openfga platform-rgd)
+CORE_APPS=(cert-manager external-dns external-secrets crossplane cnpg keycloak-operator kro crossplane-provider-keycloak platform-config openfga platform-rgd)
 OPTIONAL_APPS=(inari-server inari-console)
 
 wait_app() { # name

@@ -164,14 +164,6 @@
         "url": { "type": "string" }
       }
     },
-    "nats": {
-      "type": "object",
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "url": { "type": "string" },
-        "streamReplicas": { "type": "integer", "minimum": 1 }
-      }
-    },
     "flagsProvider": {
       "type": "object",
       "properties": {

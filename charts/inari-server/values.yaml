@@ -152,67 +152,6 @@ redis:
   # cache.backend=redis, used instead of the subchart service URL.
   url: ""
 
-# NATS event bus (ADR-0014): REQUIRED — the server refuses to boot without
-# JetStream (outbox relay → stream INARI_OUTBOX; per-handler durable
-# consumer groups). Default: in-cluster single-node subchart (dev/e2e
-# posture). Production: enabled=false + url pointing at an external cluster
-# (comma-separated endpoint list works, e.g.
-# "nats://nats-0.nats-headless:4222,nats://nats-1.nats-headless:4222") +
-# streamReplicas matching the cluster size.
-nats:
-  enabled: true
-  # BYO NATS URL (used instead of the subchart service when set).
-  url: ""
-  # JetStream replica count for the INARI_OUTBOX stream.
-  streamReplicas: 1
-  # Disable the unhardened utility pod by default; in-cluster verification
-  # environments can opt in with equivalent restricted security contexts.
-  natsBox:
-    enabled: false
-  podTemplate:
-    merge:
-      spec:
-        securityContext:
-          runAsNonRoot: true
-          runAsUser: 10001
-          runAsGroup: 10001
-          fsGroup: 10001
-          seccompProfile:
-            type: RuntimeDefault
-  reloader:
-    merge:
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
-  promExporter:
-    merge:
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
-  # Subchart settings (single-node JetStream, small PVC — dev posture).
-  config:
-    jetstream:
-      enabled: true
-      fileStore:
-        enabled: true
-        pvc:
-          size: 1Gi
-  container:
-    merge:
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
-      resources:
-        requests:
-          cpu: 50m
-          memory: 128Mi
-
 # External feature-flag provider (ADR-0016 follow-up). When flipt.enabled
 # (below) or flagsProvider.url is set, the server is configured with
 # INARI_FLAGS_PROVIDER=ofrep. Authority rule: the external provider serves
@@ -329,7 +268,7 @@ route:
   # Dedicated kubeproxy hostnames (e.g. ["kubectl.example.org"]): rendered
   # as an HTTPRoute routing ALL paths to inari-kubeproxy — both user
   # kubectl (/api/v1/tenants/*/proxy/*) and tunnel-agent streams
-  # (/inari.tunnel.v1.TunnelService). Requires kubeproxy.enabled=true.
+  # (/inari.tunnel.v2.TunnelService). Requires kubeproxy.enabled=true.
   kubeproxyHostnames: []
   # Extra annotations (e.g. external-dns/cloudflare-proxy).
   annotations: {}

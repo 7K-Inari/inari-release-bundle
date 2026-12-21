@@ -51,7 +51,7 @@ make dev-down   # tear down
 ```
 
 The composed stack provides Keycloak (realm `inari`), PostgreSQL
-(CloudNativePG), NATS (JetStream) and OpenFGA, plus `inari-server` and
+(CloudNativePG) and OpenFGA, plus `inari-server` and
 `inari-console` Applications once their charts are published.
 
 ## Backup / restore / DR drill

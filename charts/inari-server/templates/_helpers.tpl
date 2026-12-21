@@ -71,18 +71,6 @@ subchart's standalone master service (<fullname>-redis-master).
 {{- end }}
 
 {{/*
-NATS URL for the event bus (ADR-0014): explicit nats.url (BYO/external),
-else the nats subchart's client service (<fullname>-nats).
-*/}}
-{{- define "inari-server.natsUrl" -}}
-{{- if .Values.nats.url }}
-{{- .Values.nats.url }}
-{{- else }}
-{{- printf "nats://%s-nats:4222" (include "inari-server.fullname" .) }}
-{{- end }}
-{{- end }}
-
-{{/*
 OFREP URL for the external feature-flag provider (ADR-0016): explicit
 flagsProvider.url (BYO/external), else the flipt subchart's HTTP service
 (<fullname>-flipt) with Flipt's OFREP base path.

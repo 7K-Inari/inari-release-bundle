@@ -41,7 +41,7 @@ jobs:
       - name: helm lint
         run: |
           helm lint charts/inari-platform
-          # inari-server has subchart deps (redis, nats) that must resolve first
+          # inari-server has subchart deps (redis, flipt) that must resolve first
           helm dependency build charts/inari-server
           helm lint charts/inari-server
           helm lint charts/inari-console

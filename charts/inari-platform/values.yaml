@@ -1,7 +1,7 @@
 # Platform glue for the Inari GitOps stack.
 # Installs the CNPG PostgreSQL Cluster + database secrets and the Keycloak
 # instance (realm "inari" import/sync/verify via ArgoCD PostSync hooks).
-# Operators (CNPG, Keycloak), CRDs, NATS, OpenFGA and the first-party
+# Operators (CNPG, Keycloak), CRDs, OpenFGA and the first-party
 # components are separate ArgoCD Applications — see gitops/.
 
 global:
