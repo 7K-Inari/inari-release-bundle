@@ -21,9 +21,9 @@ concurrency:
 
 jobs:
   validate:
-    uses: 7K-Inari/inari-tests/.github/workflows/bundle-verify.yaml@e0e6e18bb2ee9e96415e6a7fc72599c7d412cad5
+    uses: 7K-Inari/inari-tests/.github/workflows/bundle-verify.yaml@86a1f68afb6683c663e9faa4016a1f6cfb23ba3a
     with:
       bundle-ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.bundle-ref }}
-      tests-ref: e0e6e18bb2ee9e96415e6a7fc72599c7d412cad5
+      tests-ref: 86a1f68afb6683c663e9faa4016a1f6cfb23ba3a
     secrets:
       ARGO_TOKEN: ${{ secrets.ARGO_TOKEN }}
