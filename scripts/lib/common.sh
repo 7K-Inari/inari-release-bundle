@@ -79,8 +79,6 @@ pg_dump_db() { # db outfile — plain-format pg_dump from the CNPG primary
 verify_stack_bootstrap() {
   require kubectl
   wait_statefulset keycloak 600s
-  wait_statefulset nats 600s
-  wait_deployment nats-box 300s
   wait_deployment openfga 300s
   wait_cnpg_cluster "$PG_CLUSTER" 600
 
@@ -110,11 +108,6 @@ verify_stack_bootstrap() {
   expected_databases=$(printf 'inari\nkeycloak\nopenfga')
   [[ "$databases" = "$expected_databases" ]] \
     || die "expected databases inari/keycloak/openfga, got: ${databases:-<none>}"
-
-  local nats_ip
-  nats_ip=$(kubectl_ns get pod nats-0 -o jsonpath='{.status.podIP}')
-  [[ -n "$nats_ip" ]] || die "could not get nats-0 pod IP"
-  kubectl_ns exec deployment/nats-box -- curl -sfS "http://${nats_ip}:8222/jsz" >/dev/null
 
   kubectl_ns run "inari-verify-realm-$$" --rm -i --restart=Never \
     --image=curlimages/curl:8.10.1 --quiet -- \
@@ -157,7 +150,8 @@ verify_stack_dr() {
   [[ "$realms" = "1" ]] || die "expected one restored Keycloak realm row, got ${realms:-<none>}"
   tables=$(pg_exec -d inari -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
   [[ "$tables" =~ ^[0-9]+$ && "$tables" -gt 0 ]] || die "no public application tables after restore"
-  if ! kubectl_ns exec deployment/nats-box -- curl -sfS http://openfga:8080/stores \
+  if ! ops_job_exec "verify-openfga-$$" "" "" "" /dev/null -- \
+    'curl -fsS --max-time 20 http://openfga:8080/stores' \
     | jq -e '.stores[] | select(.name == "inari")' >/dev/null; then
     die "OpenFGA store 'inari' missing after restore"
   fi
@@ -174,4 +168,50 @@ verify_stack() { # bootstrap and/or dr
     esac
   done
   log "smoke check passed: platform stack is healthy"
+}
+
+# Pinned, restricted operations Job used for in-cluster HTTP. Credentials are
+# referenced by name/key only and never rendered into the manifest values.
+OPS_IMAGE="curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b"
+
+ops_job_exec() { # name secret id-key secret-key input -- command
+  local name="$1" secret="$2" id_key="$3" secret_key="$4" input="$5"
+  shift 5
+  [[ "$1" == "--" ]] || die "ops_job_exec requires -- before the command"
+  shift
+  local command="$1" pod rc=0
+  local manifest
+  manifest=$(mktemp)
+  chmod 600 "$manifest"
+  {
+    printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: %s\nspec:\n  backoffLimit: 0\n  activeDeadlineSeconds: 180\n  ttlSecondsAfterFinished: 30\n  template:\n    spec:\n      restartPolicy: Never\n      automountServiceAccountToken: false\n      securityContext:\n        runAsNonRoot: true\n        runAsUser: 10001\n        runAsGroup: 10001\n        fsGroup: 10001\n        seccompProfile:\n          type: RuntimeDefault\n      containers:\n        - name: operations\n          image: %s\n          imagePullPolicy: IfNotPresent\n          command: ["/bin/sh", "-c", "sleep 180"]\n          securityContext:\n            allowPrivilegeEscalation: false\n            readOnlyRootFilesystem: true\n            capabilities:\n              drop: ["ALL"]\n' "$name" "$OPS_IMAGE"
+    if [[ -n "$secret" ]]; then
+      printf '          env:\n            - name: OPS_CLIENT_ID\n              valueFrom:\n                secretKeyRef:\n                  name: %s\n                  key: %s\n            - name: OPS_CLIENT_SECRET\n              valueFrom:\n                secretKeyRef:\n                  name: %s\n                  key: %s\n' "$secret" "$id_key" "$secret" "$secret_key"
+    fi
+  } > "$manifest"
+  kubectl_ns apply -f "$manifest" >/dev/null
+  rm -f "$manifest"
+  pod=$(kubectl_ns get pod -l "job-name=$name" -o jsonpath='{.items[0].metadata.name}')
+  [[ -n "$pod" ]] || die "operations Job $name did not create a pod"
+  if ! kubectl_ns wait --for=condition=Ready "pod/$pod" --timeout=120s >/dev/null; then
+    kubectl_ns delete job "$name" --wait=false >/dev/null 2>&1 || true
+    die "operations Job $name did not become ready"
+  fi
+  if [[ "$input" != "/dev/null" ]]; then
+    kubectl_ns cp "$input" "$pod":/tmp/input.json || rc=$?
+  fi
+  if (( rc == 0 )); then
+    kubectl_ns exec "$pod" -- /bin/sh -c "$command" || rc=$?
+  fi
+  kubectl_ns delete job "$name" --wait=false >/dev/null 2>&1 || true
+  return "$rc"
+}
+
+dr_rpo_seconds() { # incident sentinel
+  local incident="$1" sentinel="$2" delta
+  [[ "$incident" =~ ^[0-9]+$ && "$sentinel" =~ ^[0-9]+$ ]] || return 1
+  (( sentinel <= incident )) || return 1
+  delta=$((incident - sentinel))
+  (( delta >= 0 && delta <= 300 )) || return 1
+  printf '%s\n' "$delta"
 }
