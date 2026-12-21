@@ -33,7 +33,8 @@ Canonical architecture & development plan: [inari-docs/docs/architecture/inari-p
   charts (see [gitops/README.md](gitops/README.md) for the sync-wave table).
 - `charts/inari-platform` — platform glue: CNPG PostgreSQL Cluster + db
   secrets, Keycloak instance and realm `inari` glue (realm import/sync/verify
-  as ArgoCD PostSync hooks), inari-agent compatibility declaration.
+  as ArgoCD PostSync hooks), an [Inari login theme](docs/keycloak-theme.md)
+  for bundled Keycloak, and the inari-agent compatibility declaration.
 - `charts/inari-server`, `charts/inari-console` — control-plane API server
   and web console charts (moved from the component repos).
 - `scripts/` — day-0 bootstrap, backup/restore, DR drill.

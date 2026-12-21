@@ -62,5 +62,20 @@ spec:
           - name: inari-login-theme
             configMap:
               name: {{ include "platform-config.keycloakThemeConfigMap" . }}
+              items:
+                - key: theme.properties
+                  path: login/theme.properties
+                - key: ds-tokens.css
+                  path: login/resources/css/ds-tokens.css
+                - key: ds-projects.css
+                  path: login/resources/css/ds-projects.css
+                - key: inari.css
+                  path: login/resources/css/inari.css
+                - key: icon-inari.svg
+                  path: login/resources/img/icon-inari.svg
+                - key: Geist-Variable.woff2
+                  path: login/resources/fonts/Geist-Variable.woff2
+                - key: GeistMono-Variable.woff2
+                  path: login/resources/fonts/GeistMono-Variable.woff2
   {{- end }}
 {{- end }}
