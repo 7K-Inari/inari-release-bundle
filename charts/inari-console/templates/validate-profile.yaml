@@ -1,0 +1,8 @@
+{{- if eq .Values.profile "production" }}
+{{- if lt (int .Values.replicaCount) 2 }}{{ fail "production console replicaCount must be at least 2" }}{{ end }}
+{{- if or (not .Values.pdb.enabled) (lt (int .Values.pdb.minAvailable) 1) }}{{ fail "production console PDB is required" }}{{ end }}
+{{- if not .Values.affinity.podAntiAffinity }}{{ fail "production console anti-affinity is required" }}{{ end }}
+{{- if eq (len .Values.topologySpreadConstraints) 0 }}{{ fail "production console topology spread is required" }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.keycloakUrl) }}{{ fail "production console Keycloak URL must use https" }}{{ end }}
+{{- if or (not .Values.gateway.name) (not .Values.route.enabled) (eq (len .Values.route.hostnames) 0) }}{{ fail "production console Gateway route and hostname are required" }}{{ end }}
+{{- end }}

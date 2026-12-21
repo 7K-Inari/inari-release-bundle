@@ -1,3 +1,5 @@
+# development preserves local defaults; production enables strict HA/HTTPS checks.
+profile: development
 # replicaCount: number of nginx console replicas. The console is stateless
 # (static SPA, no sticky sessions), so scale freely.
 # PRODUCTION POSTURE (99.9% availability): set replicaCount: 2 and opt in to

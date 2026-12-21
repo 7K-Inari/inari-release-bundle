@@ -1,6 +1,6 @@
 {{- if .Values.keycloak.enabled }}
 # Idempotent PostSync setup: grants the inari-platform-admin service account
-# the realm-management realm-admin role and converges only the realm's login
+# the reviewed minimum realm-management roles and converges only the realm's login
 # theme. Realm import cannot map roles onto a service account and applies only
 # at creation, so this closes both gaps using the operator's temporary
 # bootstrap admin (keycloak-initial-admin secret) — workloads themselves never
@@ -40,7 +40,7 @@ spec:
               drop: ["ALL"]
           env:
             - name: KC_BASE
-              value: http://keycloak-service:8080
+              value: {{ include "platform-config.keycloakBaseUrl" . | quote }}
             - name: ADMIN_CLIENT_ID
               value: {{ .Values.keycloak.adminClient.clientId | quote }}
             - name: KC_LOGIN_THEME
@@ -108,14 +108,24 @@ spec:
               [ -n "$CLIENT_UUID" ] || { echo "client '$ADMIN_CLIENT_ID' not found in realm 'inari'" >&2; exit 1; }
               SA_USER=$(curl -sS "$KC_BASE/admin/realms/inari/clients/$CLIENT_UUID/service-account-user" -H "$AUTH" | json_id)
               RM_UUID=$(curl -sS "$KC_BASE/admin/realms/inari/clients?clientId=realm-management" -H "$AUTH" | json_id)
-              ROLE=$(curl -sS "$KC_BASE/admin/realms/inari/clients/$RM_UUID/roles/realm-admin" -H "$AUTH")
-              echo "$ROLE" | grep -q '"name":"realm-admin"' || { echo "realm-admin role not found" >&2; exit 1; }
-
-              code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
-                "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" \
-                -H "$AUTH" -H 'Content-Type: application/json' -d "[$ROLE]")
-              [ "$code" = "204" ] || { echo "role assignment failed (HTTP $code)" >&2; exit 1; }
-              echo "service account of client '$ADMIN_CLIENT_ID' now has realm-management/realm-admin"
+              {{ $roles := concat (list "manage-organizations" "view-organizations" "query-organizations" "manage-users" "view-users" "query-users" "manage-clients" "view-clients" "query-clients" "manage-identity-providers" "view-identity-providers" "query-groups" "manage-realm" "view-realm") .Values.keycloak.extraAdminRoles -}}
+              ROLES={{ join " " $roles | quote }}
+              for ROLE_NAME in $ROLES; do
+                ROLE=$(curl -fsS "$KC_BASE/admin/realms/inari/clients/$RM_UUID/roles/$ROLE_NAME" -H "$AUTH")
+                echo "$ROLE" | grep -q "\"name\":\"$ROLE_NAME\"" || { echo "$ROLE_NAME role not found" >&2; exit 1; }
+                code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+                  "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" \
+                  -H "$AUTH" -H 'Content-Type: application/json' -d "[$ROLE]")
+                [ "$code" = "204" ] || { echo "$ROLE_NAME role assignment failed (HTTP $code)" >&2; exit 1; }
+              done
+              MAPPINGS=$(curl -fsS "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" -H "$AUTH")
+              for FORBIDDEN in realm-admin impersonation manage-events manage-authorization; do
+                if echo "$MAPPINGS" | grep -q "\"name\":\"$FORBIDDEN\""; then
+                  echo "forbidden role $FORBIDDEN remains assigned" >&2
+                  exit 1
+                fi
+              done
+              echo "service account of client '$ADMIN_CLIENT_ID' has only the reviewed reduced-role set"
 
               # --- provider-keycloak provisioner (operator sunset Phase 3) ---
               # Tenant realm/client management needs realm CREATION, and only

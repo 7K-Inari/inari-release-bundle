@@ -1,0 +1,10 @@
+# Explicit local/kind profile: no production external-secret or HA prerequisites.
+profile: development
+replicaCount: 1
+cache:
+  backend: memory
+kubeproxy:
+  replicaCount: 1
+monitoring:
+  prometheusRule:
+    enabled: false

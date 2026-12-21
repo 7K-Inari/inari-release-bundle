@@ -1,0 +1,7 @@
+{
+  "outbox": {
+    "retention": {
+      "auditArchiveAge": "24h"
+    }
+  }
+}

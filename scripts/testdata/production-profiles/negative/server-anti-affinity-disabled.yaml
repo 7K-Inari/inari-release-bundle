@@ -1,0 +1,5 @@
+{
+  "podAntiAffinity": {
+    "enabled": false
+  }
+}

@@ -1,0 +1,36 @@
+{{- if eq .Values.profile "production" }}
+{{- if .Values.postgresql.enabled }}
+{{- if lt (int .Values.postgresql.instances) 2 }}{{ fail "production postgresql.instances must be at least 2" }}{{ end }}
+{{- if not .Values.postgresql.enablePDB }}{{ fail "production postgresql.enablePDB must be true" }}{{ end }}
+{{- if or (not .Values.postgresql.antiAffinity.enabled) (ne .Values.postgresql.antiAffinity.type "required") }}{{ fail "production postgresql required anti-affinity" }}{{ end }}
+{{- if not .Values.postgresql.backup.enabled }}{{ fail "production postgresql backup/PITR must be enabled" }}{{ end }}
+{{- if not .Values.postgresql.backup.objectStoreName }}{{ fail "production postgresql.backup.objectStoreName is required" }}{{ end }}
+{{- if or (not .Values.postgresql.certificates.serverTLSSecret) (not .Values.postgresql.certificates.serverCASecret) }}{{ fail "production postgresql TLS secret references are required" }}{{ end }}
+{{- else }}
+{{- if not .Values.externalPostgres.host }}{{ fail "production externalPostgres.host is required" }}{{ end }}
+{{- if or (not .Values.externalPostgres.highAvailability) (not .Values.externalPostgres.pitrEnabled) }}{{ fail "production external PostgreSQL requires HA and PITR" }}{{ end }}
+{{- end }}
+{{- if ne .Values.postgresql.sslMode "verify-full" }}{{ fail "production postgresql.sslMode must be verify-full" }}{{ end }}
+{{- if not .Values.postgresql.auth.existingSecret }}{{ fail "production postgresql inline secrets are forbidden; existingSecret is required" }}{{ end }}
+{{- if not .Values.dataProtection.keepOnUninstall }}{{ fail "production dataProtection.keepOnUninstall must be true" }}{{ end }}
+{{- $required := add (add (mul 20 (int .Values.connectionBudget.serverReplicas)) (mul 8 (int .Values.connectionBudget.kubeproxyReplicas))) (add (mul 4 (int .Values.connectionBudget.maintenanceJobs)) (int .Values.postgresql.connectionHeadroom)) -}}
+{{- if lt (int .Values.postgresql.maxConnections) $required }}{{ fail (printf "production database ceiling %d is below 20S+8K+4J+H=%d" (int .Values.postgresql.maxConnections) $required) }}{{ end }}
+{{- if .Values.keycloak.enabled }}
+{{- if lt (int .Values.keycloak.instances) 2 }}{{ fail "production keycloak.instances must be at least 2" }}{{ end }}
+{{- if not .Values.keycloak.tlsSecret }}{{ fail "production keycloak.tlsSecret is required" }}{{ end }}
+{{- if not .Values.keycloak.pdb.enabled }}{{ fail "production keycloak PDB must be enabled" }}{{ end }}
+{{- if not .Values.keycloak.antiAffinity.enabled }}{{ fail "production keycloak anti-affinity is required" }}{{ end }}
+{{- end }}
+{{- if not .Values.keycloak.hostname.hostname }}{{ fail "production keycloak stable issuer hostname is required" }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.keycloak.hostname.hostname) }}{{ fail "production keycloak issuer must use https" }}{{ end }}
+{{- if not .Values.keycloak.hostname.strict }}{{ fail "production keycloak.hostname.strict must be true" }}{{ end }}
+{{- if not .Values.keycloak.realmSync.enabled }}{{ fail "production keycloak.realmSync.enabled must be true" }}{{ end }}
+{{- if not .Values.keycloak.realmSync.preserveRuntimeResources }}{{ fail "production realm sync must preserve runtime-managed resources" }}{{ end }}
+{{- if not .Values.keycloak.adminClient.existingSecret }}{{ fail "production keycloak inline admin secret is forbidden" }}{{ end }}
+{{- if not .Values.keycloak.provisionerClient.existingSecret }}{{ fail "production keycloak inline provisioner secret is forbidden" }}{{ end }}
+{{- if or (lt (int .Values.keycloak.accessTokenLifespanSeconds) 1) (gt (int .Values.keycloak.accessTokenLifespanSeconds) 300) }}{{ fail "production keycloak.accessTokenLifespanSeconds must be between 1 and 300" }}{{ end }}
+{{- $forbidden := list "realm-admin" "impersonation" "manage-events" "manage-authorization" }}
+{{- range .Values.keycloak.extraAdminRoles }}
+{{- if has . $forbidden }}{{ fail (printf "production forbidden Keycloak role %q" .) }}{{ end }}
+{{- end }}
+{{- end }}

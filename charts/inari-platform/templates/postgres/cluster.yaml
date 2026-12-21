@@ -22,6 +22,25 @@ metadata:
     {{- include "platform-config.componentLabels" (dict "root" . "component" "postgresql") | nindent 4 }}
 spec:
   instances: {{ .Values.postgresql.instances }}
+  enablePDB: {{ .Values.postgresql.enablePDB }}
+  {{- if .Values.postgresql.antiAffinity.enabled }}
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: {{ .Values.postgresql.antiAffinity.type }}
+    topologyKey: {{ .Values.postgresql.antiAffinity.topologyKey }}
+  {{- end }}
+  {{- if or .Values.postgresql.certificates.serverTLSSecret .Values.postgresql.certificates.serverCASecret }}
+  certificates:
+    {{- with .Values.postgresql.certificates.serverTLSSecret }}
+    serverTLSSecret: {{ . }}
+    {{- end }}
+    {{- with .Values.postgresql.certificates.serverCASecret }}
+    serverCASecret: {{ . }}
+    {{- end }}
+  {{- end }}
+  postgresql:
+    parameters:
+      max_connections: {{ .Values.postgresql.maxConnections | quote }}
   {{- if .Values.postgresql.storageClass }}
   storage:
     storageClass: {{ .Values.postgresql.storageClass }}

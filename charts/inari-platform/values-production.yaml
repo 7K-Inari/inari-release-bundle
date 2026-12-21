@@ -1,0 +1,68 @@
+# Validated production starting point. Secret names refer to ESO/Vault-managed Secrets.
+profile: production
+
+gateway:
+  name: internet-gateway
+  namespace: istio
+  sectionName: https
+
+postgresql:
+  instances: 3
+  storageSize: 100Gi
+  sslMode: verify-full
+  enablePDB: true
+  maxConnections: 200
+  connectionHeadroom: 16
+  antiAffinity:
+    enabled: true
+    type: required
+    topologyKey: kubernetes.io/hostname
+  certificates:
+    serverTLSSecret: inari-postgres-server-tls
+    serverCASecret: inari-postgres-ca
+  backup:
+    enabled: true
+    objectStoreName: inari-postgres-archive
+    target: prefer-standby
+  auth:
+    existingSecret: inari-db
+    roleSecrets:
+      keycloak: inari-db-role-keycloak
+      openfga: inari-db-role-openfga
+
+connectionBudget:
+  serverReplicas: 2
+  kubeproxyReplicas: 1
+  maintenanceJobs: 1
+
+keycloak:
+  instances: 2
+  accessTokenLifespanSeconds: 300
+  baseUrl: https://keycloak-service:8443
+  tlsSecret: keycloak-tls
+  hostname:
+    hostname: https://auth.example.org
+    strict: true
+  realmSync:
+    enabled: true
+    preserveRuntimeResources: true
+  adminClient:
+    existingSecret: inari-keycloak-admin
+    secret: ""
+  provisionerClient:
+    existingSecret: inari-keycloak-provisioner
+    secret: ""
+  pdb:
+    enabled: true
+    minAvailable: 1
+  antiAffinity:
+    enabled: true
+    topologyKey: kubernetes.io/hostname
+  route:
+    enabled: true
+    hostnames:
+      - auth.example.org
+
+dataProtection:
+  keepOnUninstall: true
+  allowNightlyReset: false

@@ -1,4 +1,6 @@
 # Platform glue for the Inari GitOps stack.
+# development preserves kind/local defaults; production activates strict validation.
+profile: development
 # Installs the CNPG PostgreSQL Cluster + database secrets and the Keycloak
 # instance (realm "inari" import/sync/verify via ArgoCD PostSync hooks).
 # Operators (CNPG, Keycloak), CRDs, OpenFGA and the first-party
@@ -34,6 +36,19 @@ postgresql:
   instances: 1
   storageSize: 10Gi
   storageClass: ""
+  # Development permits disable; production requires verify-full and external certs.
+  sslMode: disable
+  enablePDB: true
+  maxConnections: 100
+  # Reserved non-pgx/operator/backup connections in the ceiling formula.
+  connectionHeadroom: 16
+  antiAffinity:
+    enabled: false
+    type: preferred
+    topologyKey: kubernetes.io/hostname
+  certificates:
+    serverTLSSecret: ""
+    serverCASecret: ""
   # Optional Barman Cloud plugin archiving. Disabled by default so a fresh
   # Cluster never writes into a non-empty WAL archive during recovery.
   backup:
@@ -71,6 +86,8 @@ postgresql:
 externalPostgres:
   host: ""
   port: 5432
+  highAvailability: false
+  pitrEnabled: false
 
 # ---------------------------------------------------------------------------
 # Keycloak — the Keycloak operator (separate ArgoCD Application) reconciles a
@@ -81,6 +98,19 @@ externalPostgres:
 keycloak:
   enabled: true
   instances: 1
+  accessTokenLifespanSeconds: 300
+  # Optional per-chart-client overrides; production rejects values above the cap.
+  clientAccessTokenLifespanSeconds: {}
+  # Existing kubernetes.io/tls secret for direct HTTPS; empty uses dev HTTP.
+  tlsSecret: ""
+  pdb:
+    enabled: true
+    minAvailable: 1
+  antiAffinity:
+    enabled: false
+    topologyKey: kubernetes.io/hostname
+  # Extra roles are exceptional; forbidden privileged roles fail production rendering.
+  extraAdminRoles: []
   # Pin Keycloak to a version matched with the operator. Setting
   # keycloak.image also renders startOptimized: false on the Keycloak CR
   # (the operator assumes custom images are already augmented).
@@ -131,6 +161,8 @@ keycloak:
   realmSync:
     enabled: false
     image: adorsys/keycloak-config-cli:6.5.1-26
+    # Runtime Organizations/groups/per-cluster clients must never be pruned.
+    preserveRuntimeResources: true
   # Confidential client used by inari-server to call the
   # Keycloak Admin REST API (client_credentials grant; no admin user/password
   # anywhere). Rendered into the realm import; a PostSync hook job grants
@@ -154,6 +186,10 @@ keycloak:
   # For external instances the same check runs against external.baseUrl.
   adminClient:
     clientId: inari-platform-admin
+    # Existing external Secret suppresses the development Secret and value.
+    existingSecret: ""
+    clientIdKey: client-id
+    clientSecretKey: client-secret
     # dev default; override in real installs (secret stored in
     # inari-keycloak-admin)
     secret: inari-dev-admin-client
@@ -167,6 +203,9 @@ keycloak:
   # ClusterProviderConfig (charts/inari-platform-graphs).
   provisionerClient:
     clientId: inari-keycloak-provisioner
+    existingSecret: ""
+    clientIdKey: client-id
+    clientSecretKey: client-secret
     # dev default; override in real installs (secret stored in
     # inari-keycloak-provisioner)
     secret: inari-dev-provisioner-client
@@ -265,6 +304,12 @@ argocd:
     # the dex Application creates — ArgoCD retries until it exists).
     dexConfigSecretName: dex-config
     dexNamespace: dex
+
+# Replica inputs for the shared PostgreSQL ceiling formula (20S+8K+4J+H).
+connectionBudget:
+  serverReplicas: 1
+  kubeproxyReplicas: 1
+  maintenanceJobs: 1
 
 # ---------------------------------------------------------------------------
 # Data protection — prune/uninstall safety for stateful resources.

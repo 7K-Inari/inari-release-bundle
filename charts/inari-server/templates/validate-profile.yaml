@@ -1,0 +1,28 @@
+{{- if eq .Values.profile "production" }}
+{{- if lt (int .Values.replicaCount) 2 }}{{ fail "production replicaCount must be at least 2" }}{{ end }}
+{{- if or (not .Values.probes.readiness.enabled) (not .Values.probes.liveness.enabled) }}{{ fail "production readiness and liveness probes are required" }}{{ end }}
+{{- if or (not .Values.pdb.enabled) (lt (int .Values.pdb.minAvailable) 1) }}{{ fail "production PDB minAvailable must be at least 1" }}{{ end }}
+{{- if or (not .Values.podAntiAffinity.enabled) (ne .Values.podAntiAffinity.type "required") }}{{ fail "production required pod anti-affinity" }}{{ end }}
+{{- if or (not .Values.topologySpreadConstraints.enabled) (ne .Values.topologySpreadConstraints.whenUnsatisfiable "DoNotSchedule") }}{{ fail "production topology spread must use DoNotSchedule" }}{{ end }}
+{{- if ne (toString .Values.strategy.rollingUpdate.maxUnavailable) "0" }}{{ fail "production rolling update maxUnavailable must be 0" }}{{ end }}
+{{- if ne .Values.cache.backend "redis" }}{{ fail "production cache.backend must be redis" }}{{ end }}
+{{- if .Values.redis.enabled }}{{ fail "production standalone Redis subchart is forbidden" }}{{ end }}
+{{- if or (not .Values.redis.urlSecret.name) (not .Values.redis.urlSecret.key) }}{{ fail "production Redis urlSecret reference is required" }}{{ end }}
+{{- if .Values.redis.url }}{{ fail "production plaintext Redis URL is forbidden; use rediss in urlSecret" }}{{ end }}
+{{- if ne .Values.database.sslMode "verify-full" }}{{ fail "production database.sslMode must be verify-full" }}{{ end }}
+{{- if lt (int .Values.database.pool.maxConns) 6 }}{{ fail "production server pool must reserve two listeners and four query connections" }}{{ end }}
+{{- $required := add (add (mul 20 (int .Values.replicaCount)) (mul 8 (int .Values.kubeproxy.replicaCount))) (add (mul 4 (int .Values.database.maintenanceJobs)) (int .Values.database.connectionHeadroom)) -}}
+{{- if lt (int .Values.database.clusterMaxConnections) $required }}{{ fail (printf "production database ceiling %d is below 20S+8K+4J+H=%d" (int .Values.database.clusterMaxConnections) $required) }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.oidc.issuerUrl) }}{{ fail "production OIDC issuer must use https" }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.keycloak.baseUrl) }}{{ fail "production Keycloak base URL must use https" }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.vault.addr) }}{{ fail "production Vault address must use https" }}{{ end }}
+{{- if ne .Values.vault.authMethod "kubernetes" }}{{ fail "production Vault authMethod must be kubernetes" }}{{ end }}
+{{- if not .Values.vault.role }}{{ fail "production Vault role is required" }}{{ end }}
+{{- if or (not .Values.gateway.name) (not .Values.route.enabled) (eq (len .Values.route.agentHostnames) 0) }}{{ fail "production agent Gateway route and hostname are required" }}{{ end }}
+{{- if or (not .Values.outbox.retention.enabled) (not .Values.outbox.retention.age) }}{{ fail "production explicit outbox replay/retention horizon is required" }}{{ end }}
+{{- if lt (int (include "inari-server.durationMilliseconds" .Values.agentGateway.commandPollInterval)) (int (include "inari-server.durationMilliseconds" .Values.agentGateway.commandRetryAfter)) }}{{ fail "production agent command fallback must not be shorter than retry cadence" }}{{ end }}
+{{- if le (int (include "inari-server.durationMilliseconds" .Values.agentGateway.sessionTTL)) (add (int (include "inari-server.durationMilliseconds" .Values.agentGateway.sessionRenewInterval)) (int (include "inari-server.durationMilliseconds" .Values.agentGateway.sessionRenewJitter))) }}{{ fail "production agent session TTL must exceed renewal interval plus jitter" }}{{ end }}
+{{- if not .Values.outbox.retention.auditArchiveAge }}{{ fail "production audit archive retention is required" }}{{ end }}
+{{- if lt (int (include "inari-server.durationMilliseconds" .Values.outbox.retention.auditArchiveAge)) (int (include "inari-server.durationMilliseconds" .Values.outbox.retention.age)) }}{{ fail "production audit archive retention must be at least the outbox replay horizon" }}{{ end }}
+{{- if not .Values.monitoring.prometheusRule.enabled }}{{ fail "production monitoring.prometheusRule.enabled must be true" }}{{ end }}
+{{- end }}

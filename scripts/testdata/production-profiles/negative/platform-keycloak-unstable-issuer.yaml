@@ -1,0 +1,7 @@
+{
+  "keycloak": {
+    "hostname": {
+      "hostname": ""
+    }
+  }
+}

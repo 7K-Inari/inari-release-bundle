@@ -9,6 +9,7 @@ metadata:
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "3"
+    inari.io/profile: development
 spec:
   project: inari
   source:
@@ -17,7 +18,8 @@ spec:
     targetRevision: 0.2.0
     helm:
       releaseName: inari-server
-      values: |
+      valuesObject:
+        profile: development
         gateway:
           name: internet-gateway
           namespace: istio

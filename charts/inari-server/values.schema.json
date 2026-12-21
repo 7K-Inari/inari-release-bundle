@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "profile": { "type": "string", "enum": ["development", "production"] },
     "replicaCount": { "type": "integer", "minimum": 1 },
     "probes": {
       "type": "object",
@@ -35,6 +36,7 @@
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["preferred", "required"] },
         "topologyKey": { "type": "string", "minLength": 1 }
       }
     },
@@ -100,6 +102,13 @@
             "liveness": { "$ref": "#/$defs/probe" }
           }
         },
+        "pool": {
+          "type": "object",
+          "properties": {
+            "maxConns": { "type": "integer", "minimum": 1 },
+            "minConns": { "type": "integer", "minimum": 0 }
+          }
+        },
         "extraEnv": { "type": "array" },
         "resources": { "type": ["object", "null"] }
       }
@@ -114,6 +123,22 @@
             "uriKey": { "type": "string", "minLength": 1 }
           },
           "required": ["name", "uriKey"]
+        },
+        "sslMode": { "type": "string", "enum": ["disable", "require", "verify-ca", "verify-full"] },
+        "clusterMaxConnections": { "type": "integer", "minimum": 1 },
+        "connectionHeadroom": { "type": "integer", "minimum": 0 },
+        "maintenanceJobs": { "type": "integer", "minimum": 0 },
+        "pool": {
+          "type": "object",
+          "properties": {
+            "maxConns": { "type": "integer", "minimum": 4 },
+            "minConns": { "type": "integer", "minimum": 0 },
+            "maxLifetime": { "type": "string" },
+            "maxLifetimeJitter": { "type": "string" },
+            "maxIdleTime": { "type": "string" },
+            "healthCheckPeriod": { "type": "string" },
+            "connectTimeout": { "type": "string" }
+          }
         }
       },
       "required": ["secret"]
@@ -161,7 +186,14 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "architecture": { "type": "string", "enum": ["standalone", "replication"] },
-        "url": { "type": "string" }
+        "url": { "type": "string" },
+        "urlSecret": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string" },
+            "key": { "type": "string" }
+          }
+        }
       }
     },
     "flagsProvider": {
@@ -174,6 +206,67 @@
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" }
+      }
+    },
+    "outbox": {
+      "type": "object",
+      "properties": {
+        "pollInterval": { "type": "string" },
+        "workerBatch": { "type": "integer", "minimum": 1 },
+        "claimLease": { "type": "string" },
+        "listenerEnabled": { "type": "boolean" },
+        "retryMin": { "type": "string" },
+        "retryMax": { "type": "string" },
+        "replayBatch": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "age": { "type": "string" },
+            "auditArchiveAge": { "type": "string" },
+            "interval": { "type": "string" },
+            "batch": { "type": "integer", "minimum": 1 },
+            "maxBatches": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "agentGateway": {
+      "type": "object",
+      "properties": {
+        "sessionTTL": { "type": "string" },
+        "sessionRenewInterval": { "type": "string" },
+        "sessionRenewJitter": { "type": "string" },
+        "listenerReconnectMax": { "type": "string" },
+        "commandRetryAfter": { "type": "string" },
+        "commandPollInterval": { "type": "string" },
+        "commandPollJitter": { "type": "string" },
+        "commandAckFallback": { "type": "string" },
+        "pingInterval": { "type": "string" }
+      }
+    },
+    "maintenance": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "runID": { "type": "string" },
+        "operation": { "type": "string", "enum": ["authz-rebuild", "authz-verify", "outbox-replay", "outbox-prune"] },
+        "confirmBackup": { "type": "boolean" },
+        "confirmWritersStopped": { "type": "boolean" },
+        "replay": { "type": "object" },
+        "prune": { "type": "object" }
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "properties": {
+        "prometheusRule": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "labels": { "type": "object" }
+          }
+        }
       }
     },
     "extraEnv": { "type": "array" },

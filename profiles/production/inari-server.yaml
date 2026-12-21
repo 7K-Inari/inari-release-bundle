@@ -1,0 +1,98 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: inari-server
+  annotations:
+    inari.io/profile: production
+spec:
+  source:
+    helm:
+      valuesObject:
+        # Validated production starting point; credentials come from external Secrets.
+        profile: production
+        replicaCount: 2
+        strategy:
+          rollingUpdate:
+            maxUnavailable: 0
+            maxSurge: 1
+        pdb:
+          enabled: true
+          minAvailable: 1
+        podAntiAffinity:
+          enabled: true
+          type: required
+          topologyKey: kubernetes.io/hostname
+        topologySpreadConstraints:
+          enabled: true
+          maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+        database:
+          secret:
+            name: inari-db
+            uriKey: inari-uri
+          sslMode: verify-full
+          clusterMaxConnections: 200
+          connectionHeadroom: 16
+          maintenanceJobs: 1
+          pool:
+            maxConns: 20
+            minConns: 2
+            maxLifetime: 30m
+            maxLifetimeJitter: 5m
+            maxIdleTime: 5m
+            healthCheckPeriod: 30s
+            connectTimeout: 5s
+        cache:
+          backend: redis
+        redis:
+          enabled: false
+          urlSecret:
+            name: inari-redis
+            key: url
+        oidc:
+          issuerUrl: https://auth.example.org/realms/inari
+        keycloak:
+          baseUrl: https://keycloak-service:8443
+          realm: inari
+          adminSecret:
+            name: inari-keycloak-admin
+            clientIdKey: client-id
+            clientSecretKey: client-secret
+        openfga:
+          url: http://openfga:8080
+        vault:
+          addr: https://vault.example.org
+          authMethod: kubernetes
+          role: inari-server
+        gateway:
+          name: internet-gateway
+          namespace: istio
+          sectionName: https
+        route:
+          enabled: true
+          hostnames:
+            - inari.example.org
+          pathPrefix: /api
+          agentHostnames:
+            - inari-gw.example.org
+          kubeproxyHostnames:
+            - kubectl.example.org
+        kubeproxy:
+          replicaCount: 1
+          publicUrl: https://kubectl.example.org
+          pool:
+            maxConns: 8
+            minConns: 1
+        outbox:
+          retention:
+            enabled: true
+            age: 720h
+            interval: 15m
+            batch: 500
+            maxBatches: 4
+        monitoring:
+          prometheusRule:
+            enabled: true
+            labels:
+              team: platform

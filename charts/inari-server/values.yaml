@@ -1,4 +1,6 @@
 # Default values for inari-server.
+# development preserves local usability; production enables strict validation.
+profile: development
 
 # Keep at 1 for dev/e2e. Scaling to >= 2 automatically enables the PDB and
 # pod anti-affinity below.
@@ -42,6 +44,7 @@ pdb:
 # replicaCount >= 2.
 podAntiAffinity:
   enabled: true
+  type: preferred
   topologyKey: kubernetes.io/hostname
 
 # Strictly opt-in (cluster topology dependent). Complements the hostname
@@ -113,6 +116,9 @@ kubeproxy:
       periodSeconds: 10
       timeoutSeconds: 2
       failureThreshold: 3
+  pool:
+    maxConns: 8
+    minConns: 1
   # Extra INARI_* env vars for the kubeproxy container only.
   extraEnv: []
   resources:
@@ -127,6 +133,19 @@ database:
   secret:
     name: inari-db
     uriKey: inari-uri
+  # Declared mode is checked against the secret URI by the production binary.
+  sslMode: disable
+  clusterMaxConnections: 100
+  connectionHeadroom: 16
+  maintenanceJobs: 1
+  pool:
+    maxConns: 20
+    minConns: 2
+    maxLifetime: 30m
+    maxLifetimeJitter: 5m
+    maxIdleTime: 5m
+    healthCheckPeriod: 30s
+    connectTimeout: 5s
 
 # OpenFGA authorization service endpoint.
 openfga:
@@ -148,9 +167,11 @@ redis:
   architecture: standalone
   auth:
     enabled: false
-  # BYO Redis URL (redis://[:password@]host:6379/db). When set with
-  # cache.backend=redis, used instead of the subchart service URL.
+  # BYO Redis URL for development; production uses urlSecret with a rediss URL.
   url: ""
+  urlSecret:
+    name: ""
+    key: url
 
 # External feature-flag provider (ADR-0016 follow-up). When flipt.enabled
 # (below) or flagsProvider.url is set, the server is configured with
@@ -206,6 +227,59 @@ keycloak:
     name: inari-keycloak-admin
     clientIdKey: client-id
     clientSecretKey: client-secret
+
+# PostgreSQL worker and recovery-aware replay/retention bounds.
+outbox:
+  pollInterval: 1s
+  workerBatch: 32
+  claimLease: 30s
+  listenerEnabled: true
+  retryMin: 1s
+  retryMax: 30s
+  replayBatch: 100
+  retention:
+    enabled: true
+    age: 720h
+    auditArchiveAge: 2160h
+    interval: 15m
+    batch: 500
+    maxBatches: 4
+
+agentGateway:
+  sessionTTL: 30s
+  sessionRenewInterval: 10s
+  sessionRenewJitter: 2s
+  listenerReconnectMax: 5s
+  commandRetryAfter: 30s
+  commandPollInterval: 30s
+  commandPollJitter: 7500ms
+  commandAckFallback: 5s
+  pingInterval: 30s
+
+# One-shot operator Job; disabled during normal production operation.
+maintenance:
+  enabled: false
+  runID: ""
+  operation: authz-verify
+  confirmBackup: false
+  confirmWritersStopped: false
+  replay:
+    all: false
+    eventIDs: []
+    orgID: ""
+    eventType: ""
+    after: ""
+    before: ""
+    handlers: []
+    limit: 100
+  prune:
+    olderThan: 720h
+    batch: 500
+
+monitoring:
+  prometheusRule:
+    enabled: false
+    labels: {}
 
 # Extra INARI_* env vars, e.g. - name: INARI_LOG_LEVEL / value: debug
 extraEnv: []

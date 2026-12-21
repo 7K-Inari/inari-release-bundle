@@ -103,3 +103,19 @@ app.kubernetes.io/name: {{ include "inari-server.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: inari-kubeproxy
 {{- end }}
+
+{{/* Convert whole ms/s/m/h values for profile validation. */}}
+{{- define "inari-server.durationMilliseconds" -}}
+{{- $value := toString . -}}
+{{- if regexMatch "^[0-9]+ms$" $value -}}
+{{- int (trimSuffix "ms" $value) -}}
+{{- else if regexMatch "^[0-9]+s$" $value -}}
+{{- mul 1000 (int (trimSuffix "s" $value)) -}}
+{{- else if regexMatch "^[0-9]+m$" $value -}}
+{{- mul 60000 (int (trimSuffix "m" $value)) -}}
+{{- else if regexMatch "^[0-9]+h$" $value -}}
+{{- mul 3600000 (int (trimSuffix "h" $value)) -}}
+{{- else -}}
+{{- fail (printf "invalid whole-unit duration %q" $value) -}}
+{{- end -}}
+{{- end -}}

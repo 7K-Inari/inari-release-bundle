@@ -1,0 +1,5 @@
+{
+  "oidc": {
+    "issuerUrl": "http://auth.example.org/realms/inari"
+  }
+}

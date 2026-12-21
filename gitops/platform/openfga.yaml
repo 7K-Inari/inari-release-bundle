@@ -7,6 +7,7 @@ metadata:
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+    inari.io/profile: development
 spec:
   project: inari
   source:
@@ -15,7 +16,7 @@ spec:
     targetRevision: 0.3.19
     helm:
       releaseName: openfga
-      values: |
+      valuesObject:
         fullnameOverride: openfga
         replicaCount: 1
         datastore:
@@ -23,8 +24,7 @@ spec:
           existingSecret: inari-db
           secretKeys:
             uriKey: openfga-uri
-          # run migrations as an init container instead of a Job + wait-for
-          # init container — fewer moving parts, no jobs RBAC needed
+          # init-container migration avoids a separate Job and jobs RBAC.
           migrationType: initContainer
         playground:
           enabled: false

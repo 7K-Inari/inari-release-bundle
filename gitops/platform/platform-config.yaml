@@ -10,6 +10,7 @@ metadata:
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "0"
+    inari.io/profile: development
 spec:
   project: inari
   source:
@@ -21,7 +22,8 @@ spec:
     helm:
       releaseName: platform-config
       # Mirrors charts/inari-platform/values-dev.yaml (kind overrides).
-      values: |
+      valuesObject:
+        profile: development
         postgresql:
           instances: 1
           storageSize: 1Gi

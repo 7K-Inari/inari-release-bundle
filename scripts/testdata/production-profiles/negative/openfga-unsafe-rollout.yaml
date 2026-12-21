@@ -1,0 +1,7 @@
+{
+  "deploymentStrategy": {
+    "rollingUpdate": {
+      "maxUnavailable": 1
+    }
+  }
+}

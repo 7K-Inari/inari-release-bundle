@@ -1,0 +1,5 @@
+{
+  "agentGateway": {
+    "commandPollInterval": "1s"
+  }
+}

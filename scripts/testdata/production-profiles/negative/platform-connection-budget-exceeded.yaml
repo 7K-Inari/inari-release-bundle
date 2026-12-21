@@ -1,0 +1,5 @@
+{
+  "postgresql": {
+    "maxConnections": 60
+  }
+}

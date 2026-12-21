@@ -11,7 +11,7 @@ metadata:
     {{- include "platform-config.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
 data:
   realm-inari.json: |
-    {{- tpl (.Files.Get "files/realm-inari.json") . | fromJson | toYaml | nindent 4 }}
+    {{- include "platform-config.realmJSON" . | nindent 4 }}
 ---
 apiVersion: batch/v1
 kind: Job

@@ -1,0 +1,274 @@
+{
+  "cases": [
+    {
+      "name": "platform-inline-db-secret",
+      "chart": "platform",
+      "fixture": "negative/platform-inline-db-secret.yaml",
+      "expect": "inline secrets"
+    },
+    {
+      "name": "platform-single-postgresql",
+      "chart": "platform",
+      "fixture": "negative/platform-single-postgresql.yaml",
+      "expect": "at least 2"
+    },
+    {
+      "name": "platform-backup-disabled",
+      "chart": "platform",
+      "fixture": "negative/platform-backup-disabled.yaml",
+      "expect": "backup/PITR"
+    },
+    {
+      "name": "platform-pitr-object-store-missing",
+      "chart": "platform",
+      "fixture": "negative/platform-pitr-object-store-missing.yaml",
+      "expect": "objectStoreName"
+    },
+    {
+      "name": "platform-database-tls-disabled",
+      "chart": "platform",
+      "fixture": "negative/platform-database-tls-disabled.yaml",
+      "expect": "verify-full"
+    },
+    {
+      "name": "platform-pdb-disabled",
+      "chart": "platform",
+      "fixture": "negative/platform-pdb-disabled.yaml",
+      "expect": "enablePDB"
+    },
+    {
+      "name": "platform-anti-affinity-disabled",
+      "chart": "platform",
+      "fixture": "negative/platform-anti-affinity-disabled.yaml",
+      "expect": "anti-affinity"
+    },
+    {
+      "name": "platform-connection-budget-exceeded",
+      "chart": "platform",
+      "fixture": "negative/platform-connection-budget-exceeded.yaml",
+      "expect": "20S+8K+4J+H"
+    },
+    {
+      "name": "platform-keycloak-single",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-single.yaml",
+      "expect": "at least 2"
+    },
+    {
+      "name": "platform-keycloak-unstable-issuer",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-unstable-issuer.yaml",
+      "expect": "stable issuer"
+    },
+    {
+      "name": "platform-keycloak-strict-hostname-disabled",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-strict-hostname-disabled.yaml",
+      "expect": "strict"
+    },
+    {
+      "name": "platform-keycloak-tls-missing",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-tls-missing.yaml",
+      "expect": "tlsSecret"
+    },
+    {
+      "name": "platform-keycloak-inline-admin-secret",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-inline-admin-secret.yaml",
+      "expect": "inline admin secret"
+    },
+    {
+      "name": "platform-keycloak-inline-provisioner-secret",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-inline-provisioner-secret.yaml",
+      "expect": "inline provisioner secret"
+    },
+    {
+      "name": "platform-keycloak-realm-sync-disabled",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-realm-sync-disabled.yaml",
+      "expect": "realmSync.enabled"
+    },
+    {
+      "name": "platform-keycloak-token-too-long",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-token-too-long.yaml",
+      "expect": "300"
+    },
+    {
+      "name": "platform-keycloak-client-token-too-long",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-client-token-too-long.yaml",
+      "expect": "300"
+    },
+    {
+      "name": "platform-keycloak-token-missing",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-token-missing.yaml",
+      "expect": "300"
+    },
+    {
+      "name": "platform-keycloak-forbidden-role",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-forbidden-role.yaml",
+      "expect": "forbidden"
+    },
+    {
+      "name": "platform-keycloak-runtime-resource-deletion",
+      "chart": "platform",
+      "fixture": "negative/platform-keycloak-runtime-resource-deletion.yaml",
+      "expect": "preserve runtime"
+    },
+    {
+      "name": "server-single-replica",
+      "chart": "server",
+      "fixture": "negative/server-single-replica.yaml",
+      "expect": "at least 2"
+    },
+    {
+      "name": "server-memory-cache",
+      "chart": "server",
+      "fixture": "negative/server-memory-cache.yaml",
+      "expect": "must be redis"
+    },
+    {
+      "name": "server-development-redis",
+      "chart": "server",
+      "fixture": "negative/server-development-redis.yaml",
+      "expect": "standalone Redis"
+    },
+    {
+      "name": "server-redis-tls-disabled",
+      "chart": "server",
+      "fixture": "negative/server-redis-tls-disabled.yaml",
+      "expect": "plaintext Redis"
+    },
+    {
+      "name": "server-database-tls-disabled",
+      "chart": "server",
+      "fixture": "negative/server-database-tls-disabled.yaml",
+      "expect": "verify-full"
+    },
+    {
+      "name": "server-issuer-insecure",
+      "chart": "server",
+      "fixture": "negative/server-issuer-insecure.yaml",
+      "expect": "https"
+    },
+    {
+      "name": "server-pdb-disabled",
+      "chart": "server",
+      "fixture": "negative/server-pdb-disabled.yaml",
+      "expect": "PDB"
+    },
+    {
+      "name": "server-anti-affinity-disabled",
+      "chart": "server",
+      "fixture": "negative/server-anti-affinity-disabled.yaml",
+      "expect": "anti-affinity"
+    },
+    {
+      "name": "server-readiness-disabled",
+      "chart": "server",
+      "fixture": "negative/server-readiness-disabled.yaml",
+      "expect": "readiness"
+    },
+    {
+      "name": "server-kubeproxy-two-replicas",
+      "chart": "server",
+      "fixture": "negative/server-kubeproxy-two-replicas.yaml",
+      "expect": "value must be 1"
+    },
+    {
+      "name": "server-agent-listener-invalid-timing",
+      "chart": "server",
+      "fixture": "negative/server-agent-listener-invalid-timing.yaml",
+      "expect": "fallback"
+    },
+    {
+      "name": "server-pool-listener-under-budget",
+      "chart": "server",
+      "fixture": "negative/server-pool-listener-under-budget.yaml",
+      "expect": "reserve two listeners"
+    },
+    {
+      "name": "server-pool-database-ceiling-exceeded",
+      "chart": "server",
+      "fixture": "negative/server-pool-database-ceiling-exceeded.yaml",
+      "expect": "20S+8K+4J+H"
+    },
+    {
+      "name": "server-missing-replay-horizon",
+      "chart": "server",
+      "fixture": "negative/server-missing-replay-horizon.yaml",
+      "expect": "retention horizon"
+    },
+    {
+      "name": "server-replay-archive-horizon-mismatch",
+      "chart": "server",
+      "fixture": "negative/server-replay-archive-horizon-mismatch.yaml",
+      "expect": "at least the outbox replay horizon"
+    },
+    {
+      "name": "console-single-replica",
+      "chart": "console",
+      "fixture": "negative/console-single-replica.yaml",
+      "expect": "at least 2"
+    },
+    {
+      "name": "console-pdb-disabled",
+      "chart": "console",
+      "fixture": "negative/console-pdb-disabled.yaml",
+      "expect": "PDB"
+    },
+    {
+      "name": "console-no-anti-affinity",
+      "chart": "console",
+      "fixture": "negative/console-no-anti-affinity.yaml",
+      "expect": "anti-affinity"
+    },
+    {
+      "name": "console-insecure-issuer",
+      "chart": "console",
+      "fixture": "negative/console-insecure-issuer.yaml",
+      "expect": "https"
+    },
+    {
+      "name": "openfga-single-replica",
+      "chart": "openfga",
+      "fixture": "negative/openfga-single-replica.yaml",
+      "expect": "at least 2"
+    },
+    {
+      "name": "openfga-no-pdb",
+      "chart": "openfga",
+      "fixture": "negative/openfga-no-pdb.yaml",
+      "expect": "PDB"
+    },
+    {
+      "name": "openfga-no-anti-affinity",
+      "chart": "openfga",
+      "fixture": "negative/openfga-no-anti-affinity.yaml",
+      "expect": "anti-affinity"
+    },
+    {
+      "name": "openfga-inline-datastore-uri",
+      "chart": "openfga",
+      "fixture": "negative/openfga-inline-datastore-uri.yaml",
+      "expect": "inline datastore URI"
+    },
+    {
+      "name": "openfga-memory-datastore",
+      "chart": "openfga",
+      "fixture": "negative/openfga-memory-datastore.yaml",
+      "expect": "postgres"
+    },
+    {
+      "name": "openfga-unsafe-rollout",
+      "chart": "openfga",
+      "fixture": "negative/openfga-unsafe-rollout.yaml",
+      "expect": "maxUnavailable"
+    }
+  ]
+}

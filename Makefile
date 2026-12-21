@@ -2,7 +2,7 @@ CHART_DIR := charts/inari-platform
 GITOPS_DIR := gitops
 BACKUP_DIR ?= ./backups
 
-.PHONY: dev-up dev-down backup restore dr-drill test-recovery lint lint-gitops ct-upgrade package clean
+.PHONY: dev-up dev-down backup restore dr-drill test-recovery lint lint-gitops ct-upgrade package clean test-production-profiles
 
 dev-up: ## Create the kind cluster and install the platform stack via gitops/
 	./scripts/bootstrap.sh
@@ -30,6 +30,11 @@ lint: ## helm lint + chart-testing lint + gitops manifest validation
 lint-gitops: ## Validate gitops/ manifests (kustomize builds of the in-repo overlays)
 	kubectl kustomize $(GITOPS_DIR)/operators/keycloak-operator > /dev/null
 	kubectl kustomize $(GITOPS_DIR)/operators/crossplane-provider-keycloak > /dev/null
+	kubectl kustomize profiles/development > /dev/null
+	kubectl kustomize profiles/production > /dev/null
+
+test-production-profiles: ## Render development/production charts and run all negative fixtures
+	./scripts/test-production-profiles.sh
 
 ct-upgrade: ## ct install --upgrade: install each changed chart at main's revision, then upgrade to the working-tree revision (ct.yaml sets upgrade: true). Needs a kind cluster + ct v3
 	ct install --config ct.yaml
