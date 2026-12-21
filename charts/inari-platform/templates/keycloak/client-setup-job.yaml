@@ -1,9 +1,10 @@
 {{- if .Values.keycloak.enabled }}
-# One-shot per install/upgrade: grants the inari-platform-admin service
-# account the realm-management realm-admin role. Realm import cannot map
-# roles onto a service account, so this closes the gap using the operator's
-# temporary bootstrap admin (keycloak-initial-admin secret) — workloads
-# themselves never see admin user/password credentials.
+# Idempotent PostSync setup: grants the inari-platform-admin service account
+# the realm-management realm-admin role and converges only the realm's login
+# theme. Realm import cannot map roles onto a service account and applies only
+# at creation, so this closes both gaps using the operator's temporary
+# bootstrap admin (keycloak-initial-admin secret) — workloads themselves never
+# see admin user/password credentials.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -42,6 +43,8 @@ spec:
               value: http://keycloak-service:8080
             - name: ADMIN_CLIENT_ID
               value: {{ .Values.keycloak.adminClient.clientId | quote }}
+            - name: KC_LOGIN_THEME
+              value: {{ include "platform-config.keycloakLoginTheme" . | quote }}
             - name: KC_ADMIN_USER
               valueFrom:
                 secretKeyRef:
@@ -84,6 +87,22 @@ spec:
                 | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
               [ -n "$TOKEN" ] || { echo "could not obtain bootstrap admin token" >&2; exit 1; }
               AUTH="Authorization: Bearer $TOKEN"
+
+              # Realm import is create-only. Update only loginTheme so upgrades
+              # converge without enabling full realm sync or replacing the realm.
+              REALM_JSON=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari" -H "$AUTH")
+              if printf '%s' "$REALM_JSON" | grep -Fq "\"loginTheme\":\"$KC_LOGIN_THEME\""; then
+                echo "realm 'inari' login theme is already '$KC_LOGIN_THEME'"
+              else
+                code=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X PUT \
+                  "$KC_BASE/admin/realms/inari" -H "$AUTH" -H 'Content-Type: application/json' \
+                  -d "{\"realm\":\"inari\",\"loginTheme\":\"$KC_LOGIN_THEME\"}")
+                [ "$code" = "204" ] || { echo "login theme update failed (HTTP $code)" >&2; exit 1; }
+                REALM_JSON=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari" -H "$AUTH")
+                printf '%s' "$REALM_JSON" | grep -Fq "\"loginTheme\":\"$KC_LOGIN_THEME\"" \
+                  || { echo "login theme read-back did not return '$KC_LOGIN_THEME'" >&2; exit 1; }
+                echo "realm 'inari' login theme set to '$KC_LOGIN_THEME'"
+              fi
 
               CLIENT_UUID=$(curl -sS "$KC_BASE/admin/realms/inari/clients?clientId=$ADMIN_CLIENT_ID" -H "$AUTH" | json_id)
               [ -n "$CLIENT_UUID" ] || { echo "client '$ADMIN_CLIENT_ID' not found in realm 'inari'" >&2; exit 1; }

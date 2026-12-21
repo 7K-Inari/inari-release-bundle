@@ -98,6 +98,16 @@
         "enabled": {
           "type": "boolean"
         },
+        "theme": {
+          "type": "object",
+          "description": "Inari login theme for the bundled Keycloak instance; ignored when keycloak.enabled=false.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
         "baseUrl": {
           "type": "string",
           "description": "Override the in-cluster/admin backchannel base URL. Empty = derived."

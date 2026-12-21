@@ -44,4 +44,23 @@ spec:
   resources:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- if .Values.keycloak.theme.enabled }}
+  # The operator's pod-template extension is intentionally confined to this
+  # read-only theme mount. The chart revision forces a rollout when assets change.
+  unsupported:
+    podTemplate:
+      metadata:
+        annotations:
+          inari.io/login-theme-revision: {{ .Chart.Version | quote }}
+      spec:
+        containers:
+          - volumeMounts:
+              - name: inari-login-theme
+                mountPath: /opt/keycloak/themes/inari
+                readOnly: true
+        volumes:
+          - name: inari-login-theme
+            configMap:
+              name: {{ include "platform-config.keycloakThemeConfigMap" . }}
+  {{- end }}
 {{- end }}
