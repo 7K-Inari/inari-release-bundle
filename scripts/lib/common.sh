@@ -120,6 +120,30 @@ verify_stack_bootstrap() {
     --image=curlimages/curl:8.10.1 --quiet -- \
     -fsS --retry 30 --retry-delay 5 --retry-all-errors \
     http://keycloak-service:8080/realms/inari >/dev/null
+
+  local theme_properties theme_mount login_html css_path
+  theme_properties=$(kubectl_ns get configmap platform-config-inari-platform-login-theme \
+    -o 'jsonpath={.data.theme\.properties}')
+  printf '%s' "$theme_properties" | grep -Fq 'parent=keycloak.v2' \
+    || die "Inari login theme ConfigMap has the wrong parent theme"
+  theme_mount=$(kubectl_ns get statefulset keycloak \
+    -o 'jsonpath={.spec.template.spec.containers[0].volumeMounts[?(@.name=="inari-login-theme")].mountPath}')
+  [[ "$theme_mount" = "/opt/keycloak/themes/inari" ]] \
+    || die "Keycloak is missing the Inari login theme mount"
+
+  login_html=$(kubectl_ns run "inari-verify-theme-$$" --rm -i --restart=Never \
+    --image=curlimages/curl:8.10.1 --quiet -- \
+    -fsS --retry 12 --retry-delay 5 --retry-all-errors \
+    'http://keycloak-service:8080/realms/inari/protocol/openid-connect/auth?client_id=inari-ui&redirect_uri=http://localhost:5173/&response_type=code&scope=openid')
+  css_path=$(printf '%s\n' "$login_html" \
+    | sed -n 's/.*href="\([^"]*\/css\/inari\.css\)".*/\1/p' | head -1)
+  [[ "$css_path" == /resources/*/login/inari/css/inari.css ]] \
+    || die "OIDC login page does not reference the Inari theme stylesheet"
+  kubectl_ns run "inari-verify-theme-css-$$" --rm -i --restart=Never \
+    --image=curlimages/curl:8.10.1 --quiet -- \
+    -fsS --retry 12 --retry-delay 5 --retry-all-errors \
+    "http://keycloak-service:8080${css_path}" >/dev/null
+
   kubectl_ns run "inari-verify-openfga-$$" --rm -i --restart=Never \
     --image=curlimages/curl:8.10.1 --quiet -- \
     -fsS --retry 12 --retry-delay 5 --retry-all-errors \

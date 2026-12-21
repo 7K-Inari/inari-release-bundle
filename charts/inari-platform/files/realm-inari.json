@@ -9,6 +9,9 @@
   "realm": "inari",
   "enabled": true,
   "displayName": "Inari Platform",
+  {{- if .Values.keycloak.enabled }}
+  "loginTheme": {{ include "platform-config.keycloakLoginTheme" . | quote }},
+  {{- end }}
   "organizationsEnabled": true,
   "sslRequired": "external",
   "registrationAllowed": false,

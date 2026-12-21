@@ -1,0 +1,25 @@
+{{- if and .Values.keycloak.enabled .Values.keycloak.theme.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  annotations:
+    "argocd.argoproj.io/sync-wave": "0"
+  name: {{ include "platform-config.keycloakThemeConfigMap" . }}
+  labels:
+    {{- include "platform-config.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+data:
+  theme.properties: |-
+    {{- .Files.Get "files/theme/inari/login/theme.properties" | nindent 4 }}
+  ds-tokens.css: |-
+    {{- .Files.Get "files/theme/inari/login/resources/css/ds-tokens.css" | nindent 4 }}
+  ds-projects.css: |-
+    {{- .Files.Get "files/theme/inari/login/resources/css/ds-projects.css" | nindent 4 }}
+  inari.css: |-
+    {{- .Files.Get "files/theme/inari/login/resources/css/inari.css" | nindent 4 }}
+  icon-inari.svg: |-
+    {{- .Files.Get "files/theme/inari/login/resources/img/icon-inari.svg" | nindent 4 }}
+  inari.js: |-
+    {{- .Files.Get "files/theme/inari/login/resources/js/inari.js" | nindent 4 }}
+binaryData:
+  {{- (.Files.Glob "files/theme/inari/login/resources/fonts/*").AsSecrets | nindent 2 }}
+{{- end }}

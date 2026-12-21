@@ -108,3 +108,16 @@ or an external one synced from Vault.
 {{- define "platform-config.keycloakAdminClientSecretKey" -}}
 {{- if .Values.keycloak.enabled -}}client-secret{{- else -}}{{ .Values.keycloak.external.adminSecret.clientSecretKey | default "client-secret" }}{{- end -}}
 {{- end -}}
+
+{{/*
+Bundled login theme resources and desired realm setting. External Keycloak
+returns an empty theme so its realm remains read-only.
+*/}}
+{{- define "platform-config.keycloakThemeConfigMap" -}}
+{{- printf "%s-login-theme" (include "platform-config.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- define "platform-config.keycloakLoginTheme" -}}
+{{- if .Values.keycloak.enabled -}}
+{{- if .Values.keycloak.theme.enabled -}}inari{{- else -}}keycloak.v2{{- end -}}
+{{- end -}}
+{{- end -}}

@@ -41,6 +41,10 @@ spec:
           env:
             - name: KC_BASE
               value: {{ include "platform-config.keycloakBaseUrl" . | quote }}
+            {{- if .Values.keycloak.enabled }}
+            - name: KC_LOGIN_THEME
+              value: {{ include "platform-config.keycloakLoginTheme" . | quote }}
+            {{- end }}
             - name: KC_CLIENT_ID
               valueFrom:
                 secretKeyRef:
@@ -74,5 +78,11 @@ spec:
               code=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' \
                 "$KC_BASE/admin/realms/inari" -H "Authorization: Bearer $TOKEN")
               [ "$code" = "200" ] || { echo "admin API GET /admin/realms/inari returned HTTP $code" >&2; exit 1; }
+              if [ -n "${KC_LOGIN_THEME:-}" ]; then
+                REALM_JSON=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari" -H "Authorization: Bearer $TOKEN")
+                printf '%s' "$REALM_JSON" | grep -Fq "\"loginTheme\":\"$KC_LOGIN_THEME\"" \
+                  || { echo "realm 'inari' loginTheme is not '$KC_LOGIN_THEME'" >&2; exit 1; }
+                echo "realm 'inari' login theme verified as '$KC_LOGIN_THEME'"
+              fi
               echo "realm 'inari' reachable and admin access verified (client '$KC_CLIENT_ID')"
 {{- end }}

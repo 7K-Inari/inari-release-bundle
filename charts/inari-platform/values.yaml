@@ -85,6 +85,11 @@ keycloak:
   # keycloak.image also renders startOptimized: false on the Keycloak CR
   # (the operator assumes custom images are already augmented).
   image: quay.io/keycloak/keycloak:26.8.1
+  # Package and select the Inari login theme for bundled Keycloak. Disabling
+  # removes the theme mount and restores keycloak.v2 on the existing realm.
+  # External Keycloak (enabled=false) is never modified by this setting.
+  theme:
+    enabled: true
   # Override the in-cluster/admin backchannel base URL. Empty = derived
   # (bundled: http://keycloak-service:8080; external: keycloak.external.baseUrl).
   baseUrl: ""
