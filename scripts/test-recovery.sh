@@ -26,6 +26,7 @@ cat > "$FAKE_BIN/kubectl" <<'EOF'
 set -euo pipefail
 if [[ -n "${KUBE_LOG:-}" ]]; then printf '%s\n' "$*" >> "$KUBE_LOG"; fi
 case "$*" in
+  *"config use-context"*) exit "${KUBECTL_CONTEXT_RC:-0}" ;;
   *"get application platform-config"*) exit 1 ;;
   *"get pod -l cnpg.io/cluster="*) printf '%s\n' pg-primary ;;
   *"get pod -l job-name="*) printf '%s\n' operations-pod ;;
@@ -41,7 +42,9 @@ EOF
 cat > "$FAKE_BIN/kind" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${KIND_LOG:-}" ]]; then printf '%s\n' "$*" >> "$KIND_LOG"; fi
 if [[ "${1:-}" == "get" ]]; then exit 0; fi
+if [[ "${1:-}" == "create" ]]; then exit "${KIND_CREATE_RC:-0}"; fi
 if [[ "${1:-}" == "delete" ]]; then exit "${KIND_DELETE_RC:-0}"; fi
 exit 0
 EOF
@@ -203,6 +206,30 @@ if selected R2; then
   fi
   jq -e '[.checks[] | select(.name == "cleanup")][0].status == "failed"' "$TMP/cleanup-failure/evidence.json" >/dev/null \
     || fail "cleanup failure was not recorded"
+
+  : > "$TMP/context-failure-kind.log"
+  if KIND_LOG="$TMP/context-failure-kind.log" KUBECTL_CONTEXT_RC=1 \
+    "$case_dir/dr-drill.sh" "$case_dir/archive.tgz" >/dev/null 2>&1; then
+    fail "context failure unexpectedly passed"
+  fi
+  grep -q '^create cluster' "$TMP/context-failure-kind.log" || fail "context-failure fixture did not create a cluster"
+  grep -q '^delete cluster' "$TMP/context-failure-kind.log" || fail "context failure leaked the created cluster"
+
+  : > "$TMP/create-failure-kind.log"
+  if KIND_LOG="$TMP/create-failure-kind.log" KIND_CREATE_RC=1 \
+    "$case_dir/dr-drill.sh" "$case_dir/archive.tgz" >/dev/null 2>&1; then
+    fail "kind create failure unexpectedly passed"
+  fi
+  if grep -q '^delete cluster' "$TMP/create-failure-kind.log"; then
+    fail "create failure deleted a cluster that was never created"
+  fi
+
+  : > "$TMP/normal-kind.log"
+  KIND_LOG="$TMP/normal-kind.log" DR_INCIDENT_EPOCH=1000 DR_RECOVERY_EVIDENCE="$TMP/recovery.json" \
+    DR_VERIFY_HOOK="$TMP/hook-pass" FAKE_NOW=2000 \
+    "$case_dir/dr-drill.sh" "$case_dir/archive.tgz" --require-full-recovery --evidence-dir "$TMP/normal-cleanup" >/dev/null
+  grep -q '^create cluster' "$TMP/normal-kind.log" || fail "normal cleanup fixture did not create a cluster"
+  grep -q '^delete cluster' "$TMP/normal-kind.log" || fail "normal success did not clean up the cluster"
 
   [[ "$(dr_rpo_seconds 1000 700)" == "300" ]] || fail "RPO 300 did not pass"
   if dr_rpo_seconds 1000 699 >/dev/null; then fail "RPO 301 helper passed"; fi

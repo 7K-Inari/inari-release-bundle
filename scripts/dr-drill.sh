@@ -120,13 +120,14 @@ if $FULL; then
 fi
 if $SKIP_KIND; then
   kubectl config use-context "kind-${DR_CLUSTER}" >/dev/null
+  CLUSTER_READY=true
 else
   kind get clusters 2>/dev/null | grep -qx "$DR_CLUSTER" \
     && die "cluster '$DR_CLUSTER' already exists"
   kind create cluster --name "$DR_CLUSTER"
+  CLUSTER_READY=true
   kubectl config use-context "kind-${DR_CLUSTER}" >/dev/null
 fi
-CLUSTER_READY=true
 RESTORE_STATUS="failed"
 "$SCRIPT_DIR/bootstrap.sh" --skip-kind
 if $FULL; then
