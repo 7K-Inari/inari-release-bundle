@@ -2,7 +2,7 @@ CHART_DIR := charts/inari-platform
 GITOPS_DIR := gitops
 BACKUP_DIR ?= ./backups
 
-.PHONY: dev-up dev-down backup restore dr-drill lint lint-gitops ct-upgrade package clean
+.PHONY: dev-up dev-down backup restore dr-drill test-recovery lint lint-gitops ct-upgrade package clean
 
 dev-up: ## Create the kind cluster and install the platform stack via gitops/
 	./scripts/bootstrap.sh
@@ -10,8 +10,11 @@ dev-up: ## Create the kind cluster and install the platform stack via gitops/
 dev-down: ## Delete the kind dev cluster
 	kind delete cluster --name inari-platform
 
-backup: ## Back up PostgreSQL, Keycloak, OpenFGA and NATS into BACKUP_DIR
+backup: ## Back up PostgreSQL, Keycloak and OpenFGA without NATS into BACKUP_DIR
 	./scripts/backup.sh $(BACKUP_DIR)
+
+test-recovery: ## Run offline backup/restore/DR contract and negative checks
+	./scripts/test-recovery.sh
 
 restore: ## Restore from a backup tarball: make restore BACKUP=backups/inari-backup-<ts>.tgz
 	./scripts/restore.sh $(BACKUP)

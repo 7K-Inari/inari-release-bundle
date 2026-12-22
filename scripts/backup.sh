@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# Backup the Inari platform state into a single tarball (plan §9 M0, §12.1/1).
-#
-# Captures:
-#   - PostgreSQL logical dumps (inari + openfga databases) from the CNPG primary
-#   - Keycloak realm export (admin REST partial-export)
-#   - OpenFGA authorization model + tuples (if a store exists yet)
-#   - NATS JetStream stream snapshots (if any streams exist)
-#   - manifest.json with chart/cluster metadata
-#
-# All in-cluster HTTP work runs from the nats-box pod (ships curl + jq + nats CLI).
-#
-# Usage: scripts/backup.sh [output-dir]
-
+# Back up PostgreSQL, Keycloak, and OpenFGA without NATS or nats-box.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,74 +7,132 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/common.sh"
 
 require kubectl jq tar
-
 OUT_DIR="${1:-${BACKUP_DIR:-./backups}}"
-TS="$(date -u +%Y%m%dT%H%M%SZ)"
-WORK="$(mktemp -d)/inari-backup-$TS"
-mkdir -p "$WORK/postgres" "$WORK/keycloak" "$WORK/openfga" "$WORK/nats" "$OUT_DIR"
+STARTED="$(date -u +%Y%m%dT%H%M%SZ)"
+WORK="$(mktemp -d)/inari-backup-$STARTED"
+mkdir -p "$WORK/postgres" "$WORK/keycloak" "$WORK/openfga" "$OUT_DIR"
+chmod 700 "$WORK" "$OUT_DIR"
 trap 'rm -rf "$(dirname "$WORK")"' EXIT
-
-box() { kubectl_ns exec deployment/nats-box -- sh -c "$1"; }
 
 log "backing up PostgreSQL databases (CNPG cluster: $PG_CLUSTER)"
 pg_dump_db inari "$WORK/postgres/inari.sql"
 pg_dump_db openfga "$WORK/postgres/openfga.sql"
 
-log "exporting Keycloak realm 'inari' (admin REST partial-export)"
-KC_ADMIN_USER="$(kubectl_ns get secret keycloak-initial-admin -o jsonpath='{.data.username}' | base64 -d)"
-KC_ADMIN_PW="$(kubectl_ns get secret keycloak-initial-admin -o jsonpath='{.data.password}' | base64 -d)"
-KC_TOKEN="$(box "curl -sS -X POST http://keycloak-service:8080/realms/master/protocol/openid-connect/token \
-  -H 'Content-Type: application/x-www-form-urlencoded' \
-  -d 'grant_type=password&client_id=admin-cli&username=${KC_ADMIN_USER}&password=${KC_ADMIN_PW}' \
-  | jq -r .access_token")"
-[[ "$KC_TOKEN" != "null" && -n "$KC_TOKEN" ]] || die "could not obtain Keycloak admin token"
-box "curl -sS -X POST 'http://keycloak-service:8080/admin/realms/inari/partial-export?exportClients=true&exportGroupsAndRoles=true' \
-  -H 'Accept: application/json' -H 'Authorization: Bearer ${KC_TOKEN}'" \
-  | jq '.' > "$WORK/keycloak/realm-inari.json"
-jq -e '.realm == "inari"' "$WORK/keycloak/realm-inari.json" > /dev/null \
+log "exporting Keycloak realm 'inari'"
+ops_job_exec "backup-keycloak-$STARTED-$$" inari-keycloak-admin client-id client-secret /dev/null -- '
+  set -eu
+  client_id=$(printf %s "$OPS_CLIENT_ID" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  client_secret=$(printf %s "$OPS_CLIENT_SECRET" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  TOKEN=$(
+    {
+      printf "%s\n" "url = \"http://keycloak-service:8080/realms/inari/protocol/openid-connect/token\"" \
+        "request = \"POST\"" "header = \"Content-Type: application/x-www-form-urlencoded\"" \
+        "data-urlencode = \"grant_type=client_credentials\""
+      printf "data-urlencode = \"client_id=%s\"\n" "$client_id"
+      printf "data-urlencode = \"client_secret=%s\"\n" "$client_secret"
+    } | curl -fsS --max-time 20 --config - | sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p"
+  )
+  [ -n "$TOKEN" ] || exit 1
+  token=$(printf %s "$TOKEN" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  {
+    printf "%s\n" "url = \"http://keycloak-service:8080/admin/realms/inari/partial-export?exportClients=true&exportGroupsAndRoles=true\"" \
+      "request = \"POST\""
+    printf "header = \"Authorization: Bearer %s\"\n" "$token"
+  } | curl -fsS --max-time 60 --config -
+' > "$WORK/keycloak/realm-inari.json"
+chmod 600 "$WORK/keycloak/realm-inari.json"
+jq -e 'type == "object" and .realm == "inari"' "$WORK/keycloak/realm-inari.json" >/dev/null \
   || die "Keycloak realm export did not contain realm 'inari'"
 
-log "exporting OpenFGA model and tuples"
-box "curl -sS http://openfga:8080/stores" | jq -c '.stores // []' > "$WORK/openfga/stores.json"
+log "exporting OpenFGA store named 'inari'"
+: > "$WORK/openfga/stores.ndjson"
+continuation=""
+page=0
+while :; do
+  page=$((page + 1))
+  (( page <= 1000 )) || die "OpenFGA store export exceeded 1000 pages"
+  query="name=inari&page_size=100"
+  if [[ -n "$continuation" ]]; then
+    continuation_q="$(jq -rn --arg value "$continuation" '$value|@uri')"
+    query="$query&continuation_token=$continuation_q"
+  fi
+  response="$WORK/openfga/stores-page-$page.json"
+  ops_job_exec "backup-openfga-stores-$STARTED-$page-$$" "" "" "" /dev/null -- \
+    "curl -fsS --max-time 20 'http://openfga:8080/stores?$query'" > "$response"
+  jq -e '.stores | type == "array"' "$response" >/dev/null || die "OpenFGA store page $page is malformed"
+  jq -c '.stores[] | select(.name == "inari")' "$response" >> "$WORK/openfga/stores.ndjson"
+  continuation="$(jq -r '.continuation_token // empty' "$response")"
+  [[ -n "$continuation" ]] || break
+done
+jq -s '.' "$WORK/openfga/stores.ndjson" > "$WORK/openfga/stores.json"
 STORE_COUNT="$(jq 'length' "$WORK/openfga/stores.json")"
-if (( STORE_COUNT > 0 )); then
+(( STORE_COUNT <= 1 )) || die "multiple OpenFGA stores named 'inari' found"
+
+if (( STORE_COUNT == 1 )); then
   STORE_ID="$(jq -r '.[0].id' "$WORK/openfga/stores.json")"
-  box "curl -sS http://openfga:8080/stores/${STORE_ID}/authorization-models" \
-    | jq '.' > "$WORK/openfga/authorization-models.json"
-  box "curl -sS -X POST http://openfga:8080/stores/${STORE_ID}/read \
-    -H 'Content-Type: application/json' -d '{}'" \
-    | jq '.' > "$WORK/openfga/tuples.json"
+  [[ "$STORE_ID" != "null" && -n "$STORE_ID" ]] || die "OpenFGA store id is empty"
+  : > "$WORK/openfga/models.ndjson"
+  continuation=""
+  page=0
+  while :; do
+    page=$((page + 1))
+    (( page <= 1000 )) || die "OpenFGA authorization-model export exceeded 1000 pages"
+    query="page_size=100"
+    if [[ -n "$continuation" ]]; then
+      continuation_q="$(jq -rn --arg value "$continuation" '$value|@uri')"
+      query="$query&continuation_token=$continuation_q"
+    fi
+    response="$WORK/openfga/models-page-$page.json"
+    ops_job_exec "backup-openfga-model-$STARTED-$page-$$" "" "" "" /dev/null -- \
+      "curl -fsS --max-time 20 'http://openfga:8080/stores/${STORE_ID}/authorization-models?$query'" > "$response"
+    jq -e '.authorization_models | type == "array"' "$response" >/dev/null || die "OpenFGA model page $page is malformed"
+    jq -c '.authorization_models[]' "$response" >> "$WORK/openfga/models.ndjson"
+    continuation="$(jq -r '.continuation_token // empty' "$response")"
+    [[ -n "$continuation" ]] || break
+  done
+  jq -s '{authorization_models: .}' "$WORK/openfga/models.ndjson" > "$WORK/openfga/authorization-models.json"
+  jq -e '.authorization_models | type == "array" and length > 0' "$WORK/openfga/authorization-models.json" >/dev/null \
+    || die "OpenFGA store has no authorization model"
+
+  continuation=""
+  : > "$WORK/openfga/tuples.ndjson"
+  page=0
+  while :; do
+    page=$((page + 1))
+    (( page <= 1000 )) || die "OpenFGA tuple export exceeded 1000 pages"
+    payload="$(jq -cn --arg continuation "$continuation" '{continuation_token:$continuation}')"
+    response="$WORK/openfga/read-page-$page.json"
+    ops_job_exec "backup-openfga-read-$STARTED-$page-$$" "" "" "" /dev/null -- \
+      "curl -fsS --max-time 30 -X POST http://openfga:8080/stores/${STORE_ID}/read -H 'Content-Type: application/json' -d '$payload'" \
+      > "$response"
+    jq -e '.tuples | type == "array"' "$response" >/dev/null || die "OpenFGA tuple page $page is malformed"
+    jq -c '.tuples[]?' "$response" >> "$WORK/openfga/tuples.ndjson"
+    continuation="$(jq -r '.continuation_token // empty' "$response")"
+    [[ -n "$continuation" ]] || break
+  done
+  jq -s '{tuples: .}' "$WORK/openfga/tuples.ndjson" > "$WORK/openfga/tuples.json"
 else
-  warn "no OpenFGA stores yet (control plane not deployed) — skipping model/tuple export"
+  warn "no OpenFGA store named 'inari' yet — writing an empty export"
+  jq -n '{tuples: []}' > "$WORK/openfga/tuples.json"
 fi
 
-log "snapshotting NATS JetStream streams"
-kubectl_ns exec deployment/nats-box -- nats stream ls --json 2>/dev/null \
-  | jq -c '.' > "$WORK/nats/streams.json" || echo '[]' > "$WORK/nats/streams.json"
-STREAM_COUNT="$(jq 'length' "$WORK/nats/streams.json")"
-if (( STREAM_COUNT > 0 )); then
-  box "rm -rf /tmp/js-backup && mkdir -p /tmp/js-backup && \
-       for s in \$(nats stream ls --json | jq -r '.[]'); do \
-         nats stream backup /tmp/js-backup \"\$s\" >/dev/null; \
-       done && tar czf - -C /tmp/js-backup ." > "$WORK/nats/jetstream-backup.tgz" \
-    || die "NATS stream backup failed"
-else
-  warn "no JetStream streams yet (control plane not deployed) — skipping stream snapshot"
-fi
+rm -f "$WORK"/openfga/stores.ndjson "$WORK"/openfga/stores-page-*.json \
+  "$WORK"/openfga/models.ndjson "$WORK"/openfga/models-page-*.json \
+  "$WORK"/openfga/tuples.ndjson "$WORK"/openfga/read-page-*.json
 
-log "writing manifest"
+log "writing format-v2 manifest"
 jq -n \
-  --arg ts "$TS" \
+  --arg started "$STARTED" \
+  --arg completed "$(date -u +%Y%m%dT%H%M%SZ)" \
   --arg chartVersion "$(kubectl get application platform-config -n argocd -o jsonpath='{.spec.source.path}/{.spec.source.targetRevision}' 2>/dev/null || echo gitops)" \
   --arg pgCluster "$PG_CLUSTER" \
   --argjson openfgaStores "$STORE_COUNT" \
-  --argjson natsStreams "$STREAM_COUNT" \
-  '{createdAt: $ts, chart: $chartVersion, cnpgCluster: $pgCluster,
-    openfgaStores: $openfgaStores, natsStreams: $natsStreams,
-    contents: ["postgres/inari.sql", "postgres/openfga.sql",
-               "keycloak/realm-inari.json", "openfga/", "nats/"]}' \
+  '{formatVersion: 2, startedAt: $started, completedAt: $completed, chart: $chartVersion,
+    cnpgCluster: $pgCluster, openfgaStores: $openfgaStores, natsRequired: false,
+    contents: ["postgres/inari.sql", "postgres/openfga.sql", "keycloak/realm-inari.json", "openfga/"]}' \
   > "$WORK/manifest.json"
 
-ARCHIVE="$OUT_DIR/inari-backup-$TS.tgz"
+ARCHIVE="$OUT_DIR/inari-backup-$STARTED.tgz"
 tar czf "$ARCHIVE" -C "$(dirname "$WORK")" "$(basename "$WORK")"
-log "backup written to $ARCHIVE"
+chmod 600 "$ARCHIVE"
+log "backup written to $ARCHIVE (NATS not required; logical backup is not PITR proof)"
