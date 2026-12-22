@@ -20,7 +20,7 @@ if grep -Ev '^[[:space:]]*#' "$SCRIPT_DIR/backup.sh" "$SCRIPT_DIR/restore.sh" "$
   fail "executable NATS/nats-box recovery path remains"
 fi
 grep -q 'curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b' "$SCRIPT_DIR/lib/common.sh" || fail "operations image is not pinned"
-for field in automountServiceAccountToken runAsNonRoot readOnlyRootFilesystem allowPrivilegeEscalation RuntimeDefault; do
+for field in automountServiceAccountToken runAsNonRoot readOnlyRootFilesystem allowPrivilegeEscalation RuntimeDefault 'mountPath: /tmp' emptyDir; do
   grep -q "$field" "$SCRIPT_DIR/lib/common.sh" || fail "restricted Job missing $field"
 done
 
