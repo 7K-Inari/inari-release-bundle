@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Logical fresh-kind restore drill plus optional full PITR/RPO/RTO evidence hooks.
+# Logical fresh-kind restore drill plus machine-checked full PITR/RPO/RTO evidence.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,31 +24,100 @@ done
 [[ -n "$ARCHIVE" && -f "$ARCHIVE" ]] || die "backup archive not found: $ARCHIVE"
 ARCHIVE="$(cd "$(dirname "$ARCHIVE")" && pwd)/$(basename "$ARCHIVE")"
 
+DR_CLUSTER="${DR_CLUSTER_NAME:-inari-dr}"
+export KIND_CLUSTER_NAME="$DR_CLUSTER"
 INCIDENT="${DR_INCIDENT_EPOCH:-}"
-SENTINEL="${DR_SENTINEL_EPOCH:-}"
-if [[ -n "$INCIDENT" && -n "$SENTINEL" ]]; then
-  RPO="$(dr_rpo_seconds "$INCIDENT" "$SENTINEL")" || die "RPO must be between 0 and 300 seconds with a non-future sentinel"
-fi
+RECOVERY_EVIDENCE="${DR_RECOVERY_EVIDENCE:-}"
+VERIFY_TIMEOUT="${DR_VERIFY_TIMEOUT_SECONDS:-900}"
+RPO_STATUS="not_proven"
+RTO_STATUS="not_proven"
+PITR_STATUS="not_proven"
+SENTINEL_STATUS="not_proven"
+WAL_STATUS="not_proven"
+RESTORE_STATUS="not_proven"
+OPENFGA_STATUS="not_proven"
+MATRIX_STATUS="not_proven"
+REPLAY_STATUS="not_proven"
+SMOKE_STATUS="not_proven"
+AGENT_STATUS="not_proven"
+CLEANUP_STATUS="not_proven"
+RPO_JSON="null"
+RTO_JSON="null"
+MODE="logical"
+CLUSTER_READY=false
+
+write_evidence() {
+  [[ -n "$EVIDENCE_DIR" ]] || return 0
+  mkdir -p "$EVIDENCE_DIR"
+  chmod 700 "$EVIDENCE_DIR"
+  local completed incident_json
+  completed="$(date -u +%s)"
+  incident_json="${INCIDENT:-0}"
+  jq -n --arg schema "inari.dr-evidence/v1" --arg mode "$MODE" \
+    --argjson incident "$incident_json" --argjson completed "$completed" \
+    --argjson pitrTarget "${PITR_TARGET:-0}" --argjson sentinel "${SENTINEL:-0}" --argjson walArchive "${WAL_ARCHIVE:-0}" \
+    --argjson rpo "$RPO_JSON" --argjson rto "$RTO_JSON" \
+    --arg rpoStatus "$RPO_STATUS" --arg rtoStatus "$RTO_STATUS" \
+    --arg pitrStatus "$PITR_STATUS" --arg sentinelStatus "$SENTINEL_STATUS" --arg walStatus "$WAL_STATUS" \
+    --arg restoreStatus "$RESTORE_STATUS" --arg openfgaStatus "$OPENFGA_STATUS" \
+    --arg matrixStatus "$MATRIX_STATUS" --arg replayStatus "$REPLAY_STATUS" \
+    --arg smokeStatus "$SMOKE_STATUS" --arg agentStatus "$AGENT_STATUS" --arg cleanupStatus "$CLEANUP_STATUS" \
+    '{schema:$schema,mode:$mode,incidentDeclaredEpoch:$incident,verificationCompletedEpoch:$completed,
+      pitrTargetEpoch:$pitrTarget,recoveredSentinelEpoch:$sentinel,walArchiveEpoch:$walArchive,
+      rpoSeconds:$rpo,rtoSeconds:$rto,rpoLimitSeconds:300,rtoLimitSeconds:3600,
+      rpoStatus:$rpoStatus,rtoStatus:$rtoStatus,natsRequired:false,
+      checks:[{name:"pitr",status:$pitrStatus},{name:"sentinel",status:$sentinelStatus},
+        {name:"walArchive",status:$walStatus},{name:"restore",status:$restoreStatus},
+        {name:"openfgaRebuild",status:$openfgaStatus},{name:"permissionMatrix",status:$matrixStatus},
+        {name:"outboxReplay",status:$replayStatus},{name:"canonicalSmoke",status:$smokeStatus},
+        {name:"agentReconnect",status:$agentStatus},{name:"cleanup",status:$cleanupStatus}]}' \
+    > "$EVIDENCE_DIR/evidence.json"
+  chmod 600 "$EVIDENCE_DIR/evidence.json"
+}
+
+finish() {
+  local rc=$?
+  trap - EXIT
+  if $CLUSTER_READY && ! $KEEP; then
+    log "tearing down DR kind cluster '$DR_CLUSTER'"
+    if kind delete cluster --name "$DR_CLUSTER" >/dev/null 2>&1; then
+      CLEANUP_STATUS="passed"
+    else
+      CLEANUP_STATUS="failed"
+      rc=1
+    fi
+  fi
+  if (( rc != 0 )) && $FULL; then
+    [[ "$RPO_STATUS" == "passed" ]] || RPO_STATUS="failed"
+    [[ "$RTO_STATUS" == "passed" ]] || RTO_STATUS="failed"
+  fi
+  write_evidence || rc=$?
+  exit "$rc"
+}
+trap finish EXIT
+
 if $FULL; then
+  MODE="pitr+full-verification"
   [[ -n "$EVIDENCE_DIR" ]] || die "--require-full-recovery requires --evidence-dir"
-  [[ "$INCIDENT" =~ ^[0-9]+$ && "$SENTINEL" =~ ^[0-9]+$ ]] || die "full recovery requires incident and sentinel epochs"
-  [[ "${DR_PITR_TARGET_EPOCH:-}" =~ ^[0-9]+$ ]] || die "full recovery requires DR_PITR_TARGET_EPOCH"
-  [[ "${DR_WAL_ARCHIVE_EPOCH:-}" =~ ^[0-9]+$ ]] || die "full recovery requires DR_WAL_ARCHIVE_EPOCH"
-  [[ "${DR_SENTINEL_RECOVERED:-}" == "true" ]] || die "full recovery requires DR_SENTINEL_RECOVERED=true"
+  [[ -n "$RECOVERY_EVIDENCE" && -f "$RECOVERY_EVIDENCE" ]] || die "full recovery requires DR_RECOVERY_EVIDENCE"
+  [[ "$INCIDENT" =~ ^[0-9]+$ ]] || die "full recovery requires DR_INCIDENT_EPOCH"
+  fields="$(dr_validate_recovery_evidence "$RECOVERY_EVIDENCE" "$INCIDENT")" \
+    || die "PITR/sentinel/WAL evidence is malformed, incomplete, or incoherent"
+  read -r PITR_TARGET SENTINEL WAL_ARCHIVE RPO <<< "$fields"
+  RPO_JSON="$RPO"
+  RPO_STATUS="passed"
+  PITR_STATUS="passed"
+  SENTINEL_STATUS="passed"
+  WAL_STATUS="passed"
+  [[ "$VERIFY_TIMEOUT" =~ ^[0-9]+$ ]] || die "DR_VERIFY_TIMEOUT_SECONDS must be a positive integer"
+  (( VERIFY_TIMEOUT > 0 && VERIFY_TIMEOUT <= 3600 )) || die "DR_VERIFY_TIMEOUT_SECONDS must be between 1 and 3600"
   [[ -n "${DR_VERIFY_HOOK:-}" && -x "${DR_VERIFY_HOOK:-}" ]] || die "full recovery requires an executable DR_VERIFY_HOOK"
 fi
 
-DR_CLUSTER="${DR_CLUSTER_NAME:-inari-dr}"
-export KIND_CLUSTER_NAME="$DR_CLUSTER"
 require kind kubectl jq
-cleanup() {
-  if ! $KEEP; then
-    log "tearing down DR kind cluster '$DR_CLUSTER'"
-    kind delete cluster --name "$DR_CLUSTER" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
-
+if $FULL; then
+  require timeout
+fi
 if $SKIP_KIND; then
   kubectl config use-context "kind-${DR_CLUSTER}" >/dev/null
 else
@@ -57,6 +126,8 @@ else
   kind create cluster --name "$DR_CLUSTER"
   kubectl config use-context "kind-${DR_CLUSTER}" >/dev/null
 fi
+CLUSTER_READY=true
+RESTORE_STATUS="failed"
 "$SCRIPT_DIR/bootstrap.sh" --skip-kind
 if $FULL; then
   "$SCRIPT_DIR/restore.sh" "$ARCHIVE" --skip-postgres
@@ -64,44 +135,30 @@ else
   "$SCRIPT_DIR/restore.sh" "$ARCHIVE"
 fi
 verify_stack bootstrap dr
-if [[ -n "${DR_VERIFY_HOOK:-}" ]]; then
-  "$DR_VERIFY_HOOK" "$DR_CLUSTER" "$EVIDENCE_DIR"
-fi
-COMPLETED="$(date -u +%s)"
-
-RPO_STATUS="not_proven"
-RTO_STATUS="not_proven"
-RPO_JSON="null"
-RTO_JSON="null"
-MODE="logical"
+RESTORE_STATUS="passed"
 if $FULL; then
-  MODE="pitr+full-verification"
-  RPO="$(dr_rpo_seconds "$INCIDENT" "$SENTINEL")"
-  RTO=$((COMPLETED - INCIDENT))
-  (( RTO >= 0 && RTO <= 3600 )) || die "RTO exceeded 3600 seconds"
-  RPO_STATUS="passed"
-  RTO_STATUS="passed"
-  RPO_JSON="$RPO"
-  RTO_JSON="$RTO"
-fi
-
-if [[ -n "$EVIDENCE_DIR" ]]; then
   mkdir -p "$EVIDENCE_DIR"
   chmod 700 "$EVIDENCE_DIR"
-  INCIDENT_JSON="${INCIDENT:-0}"
-  jq -n --arg schema "inari.dr-evidence/v1" --arg mode "$MODE" \
-    --argjson incident "$INCIDENT_JSON" --argjson completed "$COMPLETED" \
-    --argjson rpo "$RPO_JSON" --argjson rto "$RTO_JSON" \
-    --arg rpoStatus "$RPO_STATUS" --arg rtoStatus "$RTO_STATUS" \
-    '{schema:$schema,mode:$mode,incidentDeclaredEpoch:$incident,verificationCompletedEpoch:$completed,
-      rpoSeconds:$rpo,rtoSeconds:$rto,rpoLimitSeconds:300,rtoLimitSeconds:3600,
-      rpoStatus:$rpoStatus,rtoStatus:$rtoStatus,natsRequired:false,
-      checks:[{name:"restore",status:"passed"},{name:"fullVerification",status:(if $mode == "logical" then "not_proven" else "passed" end)}]}' \
-    > "$EVIDENCE_DIR/evidence.json"
-  chmod 600 "$EVIDENCE_DIR/evidence.json"
+  OPENFGA_STATUS="failed"
+  MATRIX_STATUS="failed"
+  REPLAY_STATUS="failed"
+  SMOKE_STATUS="failed"
+  AGENT_STATUS="failed"
+  timeout "$VERIFY_TIMEOUT" "$DR_VERIFY_HOOK" "$DR_CLUSTER" "$EVIDENCE_DIR" "$RECOVERY_EVIDENCE"
+  dr_validate_full_verification "$EVIDENCE_DIR/full-verification.json" \
+    || die "full-verification.json is missing, malformed, incomplete, or not passed"
+  OPENFGA_STATUS="passed"
+  MATRIX_STATUS="passed"
+  REPLAY_STATUS="passed"
+  SMOKE_STATUS="passed"
+  AGENT_STATUS="passed"
 fi
-
+COMPLETED="$(date -u +%s)"
 if $FULL; then
+  RTO=$((COMPLETED - INCIDENT))
+  RTO_JSON="$RTO"
+  (( RTO >= 0 && RTO <= 3600 )) || die "RTO exceeded 3600 seconds"
+  RTO_STATUS="passed"
   log "FULL RECOVERY PASSED: RPO ${RPO}s <= 300s; RTO ${RTO}s <= 3600s"
 else
   log "LOGICAL RESTORE PASSED — RPO/RTO NOT PROVEN (W6 PITR/full-verification required)"

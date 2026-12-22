@@ -2,7 +2,6 @@
 # Back up PostgreSQL, Keycloak, and OpenFGA without NATS or nats-box.
 set -euo pipefail
 
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
@@ -22,30 +21,78 @@ pg_dump_db openfga "$WORK/postgres/openfga.sql"
 log "exporting Keycloak realm 'inari'"
 ops_job_exec "backup-keycloak-$STARTED-$$" inari-keycloak-admin client-id client-secret /dev/null -- '
   set -eu
-  TOKEN=$(curl -fsS --max-time 20 -X POST http://keycloak-service:8080/realms/inari/protocol/openid-connect/token \
-    -H "Content-Type: application/x-www-form-urlencoded" \
-    --data-urlencode "grant_type=client_credentials" \
-    --data-urlencode "client_id=${OPS_CLIENT_ID}" \
-    --data-urlencode "client_secret=${OPS_CLIENT_SECRET}" | sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p")
+  client_id=$(printf %s "$OPS_CLIENT_ID" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  client_secret=$(printf %s "$OPS_CLIENT_SECRET" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  TOKEN=$(
+    {
+      printf "%s\n" "url = \"http://keycloak-service:8080/realms/inari/protocol/openid-connect/token\"" \
+        "request = \"POST\"" "header = \"Content-Type: application/x-www-form-urlencoded\"" \
+        "data-urlencode = \"grant_type=client_credentials\""
+      printf "data-urlencode = \"client_id=%s\"\n" "$client_id"
+      printf "data-urlencode = \"client_secret=%s\"\n" "$client_secret"
+    } | curl -fsS --max-time 20 --config - | sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p"
+  )
   [ -n "$TOKEN" ] || exit 1
-  curl -fsS --max-time 60 -X POST "http://keycloak-service:8080/admin/realms/inari/partial-export?exportClients=true&exportGroupsAndRoles=true" \
-    -H "Accept: application/json" -H "Authorization: Bearer ${TOKEN}"
+  token=$(printf %s "$TOKEN" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  {
+    printf "%s\n" "url = \"http://keycloak-service:8080/admin/realms/inari/partial-export?exportClients=true&exportGroupsAndRoles=true\"" \
+      "request = \"POST\""
+    printf "header = \"Authorization: Bearer %s\"\n" "$token"
+  } | curl -fsS --max-time 60 --config -
 ' > "$WORK/keycloak/realm-inari.json"
 chmod 600 "$WORK/keycloak/realm-inari.json"
-jq -e '.realm == "inari"' "$WORK/keycloak/realm-inari.json" >/dev/null \
+jq -e 'type == "object" and .realm == "inari"' "$WORK/keycloak/realm-inari.json" >/dev/null \
   || die "Keycloak realm export did not contain realm 'inari'"
 
-log "exporting OpenFGA model and tuples"
-ops_job_exec "backup-openfga-stores-$STARTED-$$" "" "" "" /dev/null -- \
-  'curl -fsS --max-time 20 http://openfga:8080/stores' > "$WORK/openfga/stores.json"
-jq '[.stores[] | select(.name == "inari")]' "$WORK/openfga/stores.json" > "$WORK/openfga/stores.json.tmp"
-mv "$WORK/openfga/stores.json.tmp" "$WORK/openfga/stores.json"
+log "exporting OpenFGA store named 'inari'"
+: > "$WORK/openfga/stores.ndjson"
+continuation=""
+page=0
+while :; do
+  page=$((page + 1))
+  (( page <= 1000 )) || die "OpenFGA store export exceeded 1000 pages"
+  query="name=inari&page_size=100"
+  if [[ -n "$continuation" ]]; then
+    continuation_q="$(jq -rn --arg value "$continuation" '$value|@uri')"
+    query="$query&continuation_token=$continuation_q"
+  fi
+  response="$WORK/openfga/stores-page-$page.json"
+  ops_job_exec "backup-openfga-stores-$STARTED-$page-$$" "" "" "" /dev/null -- \
+    "curl -fsS --max-time 20 'http://openfga:8080/stores?$query'" > "$response"
+  jq -e '.stores | type == "array"' "$response" >/dev/null || die "OpenFGA store page $page is malformed"
+  jq -c '.stores[] | select(.name == "inari")' "$response" >> "$WORK/openfga/stores.ndjson"
+  continuation="$(jq -r '.continuation_token // empty' "$response")"
+  [[ -n "$continuation" ]] || break
+done
+jq -s '.' "$WORK/openfga/stores.ndjson" > "$WORK/openfga/stores.json"
 STORE_COUNT="$(jq 'length' "$WORK/openfga/stores.json")"
+(( STORE_COUNT <= 1 )) || die "multiple OpenFGA stores named 'inari' found"
+
 if (( STORE_COUNT == 1 )); then
   STORE_ID="$(jq -r '.[0].id' "$WORK/openfga/stores.json")"
-  ops_job_exec "backup-openfga-model-$STARTED-$$" "" "" "" /dev/null -- \
-    "curl -fsS --max-time 20 http://openfga:8080/stores/${STORE_ID}/authorization-models" \
-    > "$WORK/openfga/authorization-models.json"
+  [[ "$STORE_ID" != "null" && -n "$STORE_ID" ]] || die "OpenFGA store id is empty"
+  : > "$WORK/openfga/models.ndjson"
+  continuation=""
+  page=0
+  while :; do
+    page=$((page + 1))
+    (( page <= 1000 )) || die "OpenFGA authorization-model export exceeded 1000 pages"
+    query="page_size=100"
+    if [[ -n "$continuation" ]]; then
+      continuation_q="$(jq -rn --arg value "$continuation" '$value|@uri')"
+      query="$query&continuation_token=$continuation_q"
+    fi
+    response="$WORK/openfga/models-page-$page.json"
+    ops_job_exec "backup-openfga-model-$STARTED-$page-$$" "" "" "" /dev/null -- \
+      "curl -fsS --max-time 20 'http://openfga:8080/stores/${STORE_ID}/authorization-models?$query'" > "$response"
+    jq -e '.authorization_models | type == "array"' "$response" >/dev/null || die "OpenFGA model page $page is malformed"
+    jq -c '.authorization_models[]' "$response" >> "$WORK/openfga/models.ndjson"
+    continuation="$(jq -r '.continuation_token // empty' "$response")"
+    [[ -n "$continuation" ]] || break
+  done
+  jq -s '{authorization_models: .}' "$WORK/openfga/models.ndjson" > "$WORK/openfga/authorization-models.json"
+  jq -e '.authorization_models | type == "array" and length > 0' "$WORK/openfga/authorization-models.json" >/dev/null \
+    || die "OpenFGA store has no authorization model"
 
   continuation=""
   : > "$WORK/openfga/tuples.ndjson"
@@ -58,19 +105,20 @@ if (( STORE_COUNT == 1 )); then
     ops_job_exec "backup-openfga-read-$STARTED-$page-$$" "" "" "" /dev/null -- \
       "curl -fsS --max-time 30 -X POST http://openfga:8080/stores/${STORE_ID}/read -H 'Content-Type: application/json' -d '$payload'" \
       > "$response"
-    jq -e '.tuples != null' "$response" >/dev/null || die "OpenFGA tuple page $page is malformed"
+    jq -e '.tuples | type == "array"' "$response" >/dev/null || die "OpenFGA tuple page $page is malformed"
     jq -c '.tuples[]?' "$response" >> "$WORK/openfga/tuples.ndjson"
     continuation="$(jq -r '.continuation_token // empty' "$response")"
     [[ -n "$continuation" ]] || break
   done
   jq -s '{tuples: .}' "$WORK/openfga/tuples.ndjson" > "$WORK/openfga/tuples.json"
-  rm -f "$WORK/openfga/tuples.ndjson" "$WORK"/openfga/read-page-*.json
-elif (( STORE_COUNT > 1 )); then
-  die "multiple OpenFGA stores named 'inari' found"
 else
   warn "no OpenFGA store named 'inari' yet — writing an empty export"
   jq -n '{tuples: []}' > "$WORK/openfga/tuples.json"
 fi
+
+rm -f "$WORK"/openfga/stores.ndjson "$WORK"/openfga/stores-page-*.json \
+  "$WORK"/openfga/models.ndjson "$WORK"/openfga/models-page-*.json \
+  "$WORK"/openfga/tuples.ndjson "$WORK"/openfga/read-page-*.json
 
 log "writing format-v2 manifest"
 jq -n \

@@ -215,3 +215,31 @@ dr_rpo_seconds() { # incident sentinel
   (( delta >= 0 && delta <= 300 )) || return 1
   printf '%s\n' "$delta"
 }
+
+dr_validate_recovery_evidence() { # evidence.json incident-epoch -> target sentinel wal rpo
+  local path="$1" incident="$2" fields target sentinel wal rpo
+  [[ "$incident" =~ ^[0-9]+$ && -f "$path" ]] || return 1
+  jq -e '
+    def epoch: type == "number" and . >= 0 and floor == .;
+    .schema == "inari.dr-recovery-input/v1"
+      and (.pitrTargetEpoch | epoch) and (.recoveredSentinelEpoch | epoch)
+      and (.walArchiveEpoch | epoch) and (.sentinelRecovered == true)
+      and (.checks | type == "array" and length == 3)
+      and ([.checks[].name] | sort == ["pitr", "sentinel", "walArchive"])
+      and all(.checks[]; .status == "passed")' "$path" >/dev/null || return 1
+  fields="$(jq -r '[.pitrTargetEpoch, .recoveredSentinelEpoch, .walArchiveEpoch] | @tsv' "$path")" || return 1
+  IFS=$'\t' read -r target sentinel wal <<< "$fields"
+  (( target <= incident && target + 300 >= incident && sentinel <= target && wal >= target )) || return 1
+  rpo="$(dr_rpo_seconds "$incident" "$sentinel")" || return 1
+  printf '%s %s %s %s\n' "$target" "$sentinel" "$wal" "$rpo"
+}
+
+dr_validate_full_verification() { # full-verification.json
+  local path="$1"
+  [[ -f "$path" ]] || return 1
+  jq -e '
+    .schema == "inari.dr-full-verification/v1"
+      and (.checks | type == "array" and length == 5)
+      and ([.checks[].name] | sort == ["agentReconnect", "canonicalSmoke", "openfgaRebuild", "outboxReplay", "permissionMatrix"])
+      and all(.checks[]; .status == "passed")' "$path" >/dev/null
+}

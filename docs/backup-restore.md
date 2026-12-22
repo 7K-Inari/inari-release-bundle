@@ -16,9 +16,9 @@ PostgreSQL commands execute directly in the CNPG primary. In-cluster HTTP uses a
 - `curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b`;
 - no mounted Kubernetes service-account token or added RBAC;
 - non-root user, RuntimeDefault seccomp, read-only root filesystem, no privilege escalation, and all capabilities dropped;
-- named `secretKeyRef` credentials only, short deadlines, and cleanup after every run.
+- named `secretKeyRef` credentials only, short deadlines, cleanup after every run, and a writable in-pod scratch volume for protected input copies. Credentials and bearer tokens are sent through stdin-driven curl configuration, never curl process arguments.
 
-Routine backup uses the inari-realm admin client. Master/bootstrap credentials are break-glass recovery inputs only. The master provisioner remains isolated with `create-realm`; its full-admin-on-created-realms behavior is the unavoidable realm-admin-equivalent exception. `manage-realm` remains necessary for group administration and partial-export and is not a harmless permission.
+Routine backup uses the inari-realm admin client. Master/bootstrap credentials are break-glass recovery inputs only. The master provisioner remains isolated with `create-realm`; its full-admin-on-created-realms behavior is the unavoidable realm-admin-equivalent exception. The pinned Keycloak 26.8.1 role matrix proves that granular roles cover group administration; `manage-realm` is the minimum additional role required for partial-export and is not a harmless permission.
 
 ## Archive format v2
 
@@ -34,7 +34,7 @@ openfga/authorization-models.json  # when a store exists
 openfga/tuples.json                # all pages
 ```
 
-The manifest has `formatVersion: 2` and `natsRequired: false`. Restore rejects legacy/JetStream archives, symlinks, path traversal, multiple roots, missing files, and truncated exports. Backups are sensitive: archive permissions are `0600`; tokens and secret values are never evidence fields or command arguments.
+The manifest has `formatVersion: 2` and `natsRequired: false`. Store selection uses the server-side `name=inari` filter; stores, authorization models, and tuple reads follow continuation tokens to completion. Restore validates the manifest, realm, every store/model/tuple, and the current model before any PostgreSQL or realm mutation. It rejects legacy/JetStream archives, symlinks, path traversal, multiple roots, missing files, malformed JSON, and truncated exports. Backups are sensitive: archive permissions are `0600`; tokens and secret values are never evidence fields or command arguments.
 
 ## Commands
 
@@ -65,14 +65,13 @@ It ends with `LOGICAL RESTORE PASSED — RPO/RTO NOT PROVEN`. It is not PITR evi
 For the coordinated Wave 6 full recovery, supply:
 
 - `DR_INCIDENT_EPOCH`: incident declaration time;
-- `DR_PITR_TARGET_EPOCH`: selected PITR target;
-- `DR_SENTINEL_EPOCH` and `DR_SENTINEL_RECOVERED=true`: recovered timestamped sentinel;
-- `DR_WAL_ARCHIVE_EPOCH`: verified WAL/archive position;
-- `DR_VERIFY_HOOK`: executable called after base verification for empty-store OpenFGA rebuild, full allow/deny matrix, outbox replay, canonical smoke, and agent reconnect;
+- `DR_RECOVERY_EVIDENCE`: an `inari.dr-recovery-input/v1` JSON document recording the PITR target, recovered sentinel epoch, `sentinelRecovered: true`, WAL/archive epoch, and passed `pitr`, `sentinel`, and `walArchive` checks. Numeric environment flags alone are not accepted;
+- `DR_VERIFY_HOOK`: executable called as `<cluster> <evidence-dir> <recovery-evidence>` after base verification. It performs empty-store OpenFGA rebuild, the full allow/deny matrix, outbox replay, canonical smoke, and agent reconnect, then writes `<evidence-dir>/full-verification.json` using `inari.dr-full-verification/v1` with exactly the five named checks `openfgaRebuild`, `permissionMatrix`, `outboxReplay`, `canonicalSmoke`, and `agentReconnect`, all passed;
+- `DR_VERIFY_TIMEOUT_SECONDS`: optional bounded hook timeout, default 900 and maximum 3600;
 - `--evidence-dir`: sanitized output directory;
 - `--require-full-recovery`.
 
-RPO is `incident - recoveredSentinel` and must be **0–300 seconds**. RTO is `verificationComplete - incident` and must be **0–3600 seconds**. Missing values are not zero and are not a pass. The RTO clock stops only after every hook check succeeds. `evidence.json` uses `inari.dr-evidence/v1` and records the mode, measurements, limits, per-check status, and `natsRequired: false`.
+The PITR target must be within `[incident-300, incident]`, the recovered sentinel commit must not postdate that target, and the verified WAL/archive position must cover it. RPO is `incident - recoveredSentinel` and must be **0–300 seconds**. RTO is `verificationComplete - incident` and must be **0–3600 seconds**. Missing, malformed, or incoherent evidence is not a pass. The RTO clock stops only after every fixed hook check passes. `evidence.json` uses `inari.dr-evidence/v1` and records all three recovery epochs, measurements, limits, and fixed per-check pass/fail/not-proven status, including hook timeout/failure and cleanup failure.
 
 ## Offline checks
 
@@ -82,7 +81,7 @@ shellcheck -S warning scripts/*.sh scripts/lib/*.sh
 scripts/test-recovery.sh
 ```
 
-The offline suite covers legacy archive rejection, unsafe roots, RPO 300/301/future cases, missing full-recovery evidence, executable NATS references, and restricted Job fields. It does not create a cluster or execute live DR.
+The offline suite uses temporary mocks for kind/kubectl/curl and covers legacy/unsafe archives, malformed store/model/tuple input before mutation, multi-page current-model export, RPO 300/301/future cases, coherent/incoherent PITR evidence, RTO 3600/3601, fixed-check rejection, hook failure/timeout, cleanup failure, and credential/token process-argument canaries. It does not create a cluster or execute live DR.
 
 ## Audit, retention, and secrets
 

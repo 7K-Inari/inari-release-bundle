@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restore a format-v2 Inari backup without NATS or nats-box.
+# Restore a validated format-v2 Inari backup without NATS or nats-box.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,16 +32,41 @@ roots="$(printf '%s\n' "$entries" | awk -F/ '{print $1}' | sort -u)"
 [[ "$(printf '%s\n' "$roots" | wc -l)" -eq 1 ]] || die "backup archive must contain exactly one root"
 tar xzf "$ARCHIVE" -C "$WORK"
 BK="$WORK/$roots"
-[[ -f "$BK/manifest.json" ]] || die "not an Inari backup archive"
-jq -e '.formatVersion == 2 and .natsRequired == false' "$BK/manifest.json" >/dev/null \
-  || die "unsupported backup format; create a format-v2 backup without JetStream"
-for required in manifest.json postgres/inari.sql postgres/openfga.sql keycloak/realm-inari.json openfga/stores.json; do
-  [[ -f "$BK/$required" ]] || die "backup is missing $required"
+for required in manifest.json postgres/inari.sql postgres/openfga.sql keycloak/realm-inari.json openfga/stores.json openfga/tuples.json; do
+  [[ -s "$BK/$required" ]] || die "backup is missing or has an empty $required"
 done
 if [[ -e "$BK/nats" ]]; then
   die "legacy JetStream archives are not accepted; preserve/replay history before recreation"
 fi
-log "restoring format-v2 backup from $(jq -r .completedAt "$BK/manifest.json")"
+jq -e '(.formatVersion == 2) and (.natsRequired == false)
+  and (.completedAt | type == "string" and length > 0)
+  and (.contents | type == "array"
+    and index("postgres/inari.sql") != null and index("postgres/openfga.sql") != null
+    and index("keycloak/realm-inari.json") != null and index("openfga/") != null)' \
+  "$BK/manifest.json" >/dev/null || die "unsupported or incomplete format-v2 manifest"
+jq -e 'type == "object" and .realm == "inari"' "$BK/keycloak/realm-inari.json" >/dev/null \
+  || die "Keycloak realm export is malformed or has the wrong realm"
+jq -e 'type == "array" and length <= 1 and all(.[];
+  (.id | type == "string" and length > 0) and .name == "inari")' \
+  "$BK/openfga/stores.json" >/dev/null || die "OpenFGA store export is malformed or ambiguous"
+STORE_COUNT="$(jq 'length' "$BK/openfga/stores.json")"
+jq -e '(.tuples | type == "array") and all(.tuples[];
+  (.key | type == "object")
+  and (.key.user | type == "string" and length > 0)
+  and (.key.relation | type == "string" and length > 0)
+  and (.key.object | type == "string" and length > 0))' \
+  "$BK/openfga/tuples.json" >/dev/null || die "OpenFGA tuple export is malformed or incomplete"
+if (( STORE_COUNT == 1 )); then
+  [[ -s "$BK/openfga/authorization-models.json" ]] || die "OpenFGA backup is missing authorization-models.json"
+  jq -e '(.authorization_models | type == "array" and length > 0) and all(.authorization_models[];
+    (.id | type == "string" and length > 0)
+    and (.schema_version | type == "string" and length > 0)
+    and (.type_definitions | type == "array" and length > 0))' \
+    "$BK/openfga/authorization-models.json" >/dev/null || die "OpenFGA authorization-model export is malformed or incomplete"
+  jq -e '.authorization_models[0] | del(.id)' "$BK/openfga/authorization-models.json" > "$WORK/fga-model.json" \
+    || die "current OpenFGA authorization model is invalid"
+fi
+log "restoring validated format-v2 backup from $(jq -r .completedAt "$BK/manifest.json")"
 
 if ! $SKIP_POSTGRES; then
   log "restoring PostgreSQL databases"
@@ -74,27 +99,41 @@ wait_deployment openfga 300s
 log "restoring Keycloak realm 'inari' through the restricted operations Job"
 ops_job_exec "restore-keycloak-$$" keycloak-initial-admin username password "$BK/keycloak/realm-inari.json" -- '
   set -eu
-  TOKEN=$(curl -fsS --max-time 20 -X POST http://keycloak-service:8080/realms/master/protocol/openid-connect/token \
-    -H "Content-Type: application/x-www-form-urlencoded" \
-    --data-urlencode "grant_type=password" --data-urlencode "client_id=admin-cli" \
-    --data-urlencode "username=${OPS_CLIENT_ID}" --data-urlencode "password=${OPS_CLIENT_SECRET}" \
-    | sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p")
+  username=$(printf %s "$OPS_CLIENT_ID" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  password=$(printf %s "$OPS_CLIENT_SECRET" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  TOKEN=$(
+    {
+      printf "%s\n" "url = \"http://keycloak-service:8080/realms/master/protocol/openid-connect/token\"" \
+        "request = \"POST\"" "header = \"Content-Type: application/x-www-form-urlencoded\"" \
+        "data-urlencode = \"grant_type=password\"" "data-urlencode = \"client_id=admin-cli\""
+      printf "data-urlencode = \"username=%s\"\n" "$username"
+      printf "data-urlencode = \"password=%s\"\n" "$password"
+    } | curl -fsS --max-time 20 --config - | sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p"
+  )
   [ -n "$TOKEN" ] || exit 1
-  code=$(curl -sS --max-time 30 -o /dev/null -w "%{http_code}" -X DELETE http://keycloak-service:8080/admin/realms/inari -H "Authorization: Bearer ${TOKEN}")
+  token=$(printf %s "$TOKEN" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g")
+  code=$(
+    {
+      printf "%s\n" "url = \"http://keycloak-service:8080/admin/realms/inari\"" "request = \"DELETE\""
+      printf "header = \"Authorization: Bearer %s\"\n" "$token"
+    } | curl -sS --max-time 30 -o /dev/null -w "%{http_code}" --config -
+  )
   [ "$code" = 204 ] || [ "$code" = 404 ] || exit 1
-  code=$(curl -sS --max-time 60 -o /dev/null -w "%{http_code}" -X POST http://keycloak-service:8080/admin/realms \
-    -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" --data-binary @/tmp/input.json)
+  code=$(
+    {
+      printf "%s\n" "url = \"http://keycloak-service:8080/admin/realms\"" "request = \"POST\"" \
+        "header = \"Content-Type: application/json\"" "data-binary = \"@/tmp/input.json\""
+      printf "header = \"Authorization: Bearer %s\"\n" "$token"
+    } | curl -sS --max-time 60 -o /dev/null -w "%{http_code}" --config -
+  )
   [ "$code" = 201 ] || [ "$code" = 409 ] || exit 1
 '
 
-if jq -e 'length > 0' "$BK/openfga/stores.json" >/dev/null 2>&1; then
-  [[ -f "$BK/openfga/authorization-models.json" && -f "$BK/openfga/tuples.json" ]] \
-    || die "OpenFGA backup is incomplete"
-  log "restoring OpenFGA store, model, and all exported tuples"
+if (( STORE_COUNT == 1 )); then
+  log "restoring OpenFGA store, current model, and all exported tuples"
   FGA_STORE_ID="$(ops_job_exec "restore-openfga-store-$$" "" "" "" /dev/null -- \
     "curl -fsS --max-time 20 -X POST http://openfga:8080/stores -H 'Content-Type: application/json' -d '{\"name\":\"inari\"}'" | jq -r .id)"
   [[ "$FGA_STORE_ID" != "null" && -n "$FGA_STORE_ID" ]] || die "could not create OpenFGA store"
-  jq '.authorization_models[0] | del(.id)' "$BK/openfga/authorization-models.json" > "$WORK/fga-model.json"
   ops_job_exec "restore-openfga-model-$$" "" "" "" "$WORK/fga-model.json" -- \
     "curl -fsS --max-time 30 -o /dev/null -w '%{http_code}' -X POST http://openfga:8080/stores/${FGA_STORE_ID}/authorization-models -H 'Content-Type: application/json' --data-binary @/tmp/input.json" \
     | grep -q '^201$' || die "could not write OpenFGA authorization model"
@@ -108,7 +147,7 @@ if jq -e 'length > 0' "$BK/openfga/stores.json" >/dev/null 2>&1; then
     offset=$((offset + 100))
   done
 else
-  warn "backup contains no OpenFGA store — skipping"
+  warn "validated backup contains no OpenFGA store — skipping"
 fi
 
 log "restore complete (NATS not required)"
