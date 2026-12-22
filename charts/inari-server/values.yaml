@@ -300,6 +300,12 @@ agent:
 extraVolumes: []
 extraVolumeMounts: []
 
+# Envelope encryption KEK for notification HMAC and existing credential vaults.
+credentialKek:
+  secret:
+    name: ""
+    key: credential-kek
+
 # Platform Vault for ESO delivery of per-cluster OIDC client secrets
 # (registration exchange). Without addr, cluster registration fails
 # explicitly with pending_secret_delivery. Vault-side setup (policy,

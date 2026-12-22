@@ -140,4 +140,11 @@ spec:
               value: {{ .Values.outbox.retention.auditHotAge | quote }}
             - name: INARI_AUDIT_ARCHIVE_RETENTION_AGE
               value: {{ .Values.outbox.retention.auditArchiveAge | quote }}
+            {{- if .Values.credentialKek.secret.name }}
+            - name: INARI_CREDENTIAL_KEK
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.credentialKek.secret.name }}
+                  key: {{ .Values.credentialKek.secret.key }}
+            {{- end }}
 {{- end }}

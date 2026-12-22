@@ -15,6 +15,7 @@
 {{- if lt (int .Values.database.clusterMaxConnections) $required }}{{ fail (printf "production database ceiling %d is below 20S+8K+4J+H=%d" (int .Values.database.clusterMaxConnections) $required) }}{{ end }}
 {{- if not (hasPrefix "https://" .Values.oidc.issuerUrl) }}{{ fail "production OIDC issuer must use https" }}{{ end }}
 {{- if not (hasPrefix "https://" .Values.keycloak.baseUrl) }}{{ fail "production Keycloak base URL must use https" }}{{ end }}
+{{- if or (not .Values.credentialKek.secret.name) (not .Values.credentialKek.secret.key) }}{{ fail "production credentialKek secret reference is required" }}{{ end }}
 {{- if not (hasPrefix "https://" .Values.vault.addr) }}{{ fail "production Vault address must use https" }}{{ end }}
 {{- if ne .Values.vault.authMethod "kubernetes" }}{{ fail "production Vault authMethod must be kubernetes" }}{{ end }}
 {{- if not .Values.vault.role }}{{ fail "production Vault role is required" }}{{ end }}

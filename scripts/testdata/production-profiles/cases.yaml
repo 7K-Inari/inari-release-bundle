@@ -275,6 +275,12 @@
       "chart": "server",
       "fixture": "negative/server-missing-audit-policy.yaml",
       "expect": "notification and audit hot retention"
+    },
+    {
+      "name": "server-missing-credential-kek",
+      "chart": "server",
+      "fixture": "negative/server-missing-credential-kek.yaml",
+      "expect": "credentialKek secret reference"
     }
   ]
 }
