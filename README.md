@@ -74,6 +74,16 @@ Shared chart and release validation lives in `7K-Inari/inari-tests`; run
 `make -C ../inari-tests test-charts` from a sibling checkout when developing
 locally. The bundle's `verify.yaml` is the thin CI caller.
 
+Development and production use separate chart values and GitOps profiles:
+
+```sh
+make test-production-profiles
+kubectl kustomize profiles/development
+kubectl kustomize profiles/production
+```
+
+Use `charts/inari-platform/values-dev.yaml` or `values-production.yaml` and the corresponding server/console files for direct Helm rendering. Production validation fails on known development credentials, missing external secret/TLS references, unstable issuers, disabled PITR/HA controls, excessive token lifetimes and database-pool oversubscription. These checks are offline evidence, not production HA or recovery sign-off.
+
 All charts are published as OCI artifacts to `oci://ghcr.io/7k-inari/charts`
 by `release.yaml` (release-please tags `<chart>-vX.Y.Z`). The old
 repo-scoped namespace `oci://ghcr.io/7k-inari/inari-helm-charts/charts` is
