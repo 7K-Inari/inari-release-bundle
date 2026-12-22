@@ -152,7 +152,7 @@ verify_stack_dr() {
   [[ "$tables" =~ ^[0-9]+$ && "$tables" -gt 0 ]] || die "no public application tables after restore"
   if ! ops_job_exec "verify-openfga-$$" "" "" "" /dev/null -- \
     'curl -fsS --max-time 20 http://openfga:8080/stores' \
-    | jq -e '.stores[] | select(.name == "inari")' >/dev/null; then
+    | jq -e -s 'length == 1 and any(.[0].stores[]?; .name == "inari")' >/dev/null; then
     die "OpenFGA store 'inari' missing after restore"
   fi
 }
