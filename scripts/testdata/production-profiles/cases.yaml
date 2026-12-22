@@ -269,6 +269,12 @@
       "chart": "openfga",
       "fixture": "negative/openfga-unsafe-rollout.yaml",
       "expect": "maxUnavailable"
+    },
+    {
+      "name": "server-missing-audit-policy",
+      "chart": "server",
+      "fixture": "negative/server-missing-audit-policy.yaml",
+      "expect": "notification and audit hot retention"
     }
   ]
 }

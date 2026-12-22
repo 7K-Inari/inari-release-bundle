@@ -119,6 +119,16 @@ spec:
               value: {{ .Values.database.pool.healthCheckPeriod | quote }}
             - name: INARI_DB_POOL_CONNECT_TIMEOUT
               value: {{ .Values.database.pool.connectTimeout | quote }}
+            - name: INARI_DB_SERVER_REPLICAS
+              value: {{ .Values.replicaCount | quote }}
+            - name: INARI_DB_KUBEPROXY_REPLICAS
+              value: {{ .Values.kubeproxy.replicaCount | quote }}
+            - name: INARI_DB_MAINTENANCE_JOBS
+              value: {{ .Values.database.maintenanceJobs | quote }}
+            - name: INARI_DB_CONNECTION_HEADROOM
+              value: {{ .Values.database.connectionHeadroom | quote }}
+            - name: INARI_DB_CLUSTER_MAX_CONNECTIONS
+              value: {{ .Values.database.clusterMaxConnections | quote }}
             - name: INARI_OPENFGA_API_URL
               value: {{ .Values.openfga.url | quote }}
             {{- if and (eq .Values.cache.backend "redis") (not .Values.redis.enabled) (not .Values.redis.url) (not .Values.redis.urlSecret.name) }}
@@ -148,6 +158,8 @@ spec:
               value: {{ .Values.keycloak.baseUrl | quote }}
             - name: INARI_KEYCLOAK_REALM
               value: {{ .Values.keycloak.realm | quote }}
+            - name: INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS
+              value: {{ .Values.keycloak.accessTokenLifespanSeconds | quote }}
             - name: INARI_PLATFORM_ADMIN_ROLE
               value: {{ .Values.keycloak.adminRole | quote }}
             - name: INARI_KEYCLOAK_CLIENT_ID
@@ -241,6 +253,12 @@ spec:
               value: {{ .Values.outbox.retention.batch | quote }}
             - name: INARI_OUTBOX_RETENTION_MAX_BATCHES
               value: {{ .Values.outbox.retention.maxBatches | quote }}
+            - name: INARI_NOTIFICATION_RETENTION_AGE
+              value: {{ .Values.outbox.retention.notificationAge | quote }}
+            - name: INARI_AUDIT_HOT_RETENTION_AGE
+              value: {{ .Values.outbox.retention.auditHotAge | quote }}
+            - name: INARI_AUDIT_ARCHIVE_RETENTION_AGE
+              value: {{ .Values.outbox.retention.auditArchiveAge | quote }}
             # Kill-switch v2 env escape hatch (ADR-0016): an explicitly set
             # value pins the flag on BOTH binaries — setting it on kubeproxy
             # alone recreates the per-binary split-brain (proxy 410s while

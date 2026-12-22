@@ -85,6 +85,8 @@ outbox:
   retention:
     enabled: true
     age: 720h
+    notificationAge: 720h
+    auditHotAge: 720h
     auditArchiveAge: 2160h
     interval: 15m
     batch: 500

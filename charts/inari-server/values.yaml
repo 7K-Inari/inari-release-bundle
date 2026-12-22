@@ -217,6 +217,7 @@ oidc:
   issuerUrl: ""
 
 keycloak:
+  accessTokenLifespanSeconds: 300
   # Base URL of the platform Keycloak (used for the derived issuer URL and
   # INARI_KEYCLOAK_BASE_URL).
   baseUrl: ""
@@ -240,6 +241,8 @@ outbox:
   retention:
     enabled: true
     age: 720h
+    notificationAge: 720h
+    auditHotAge: 720h
     auditArchiveAge: 2160h
     interval: 15m
     batch: 500

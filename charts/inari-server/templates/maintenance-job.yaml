@@ -89,6 +89,16 @@ spec:
               value: "4"
             - name: INARI_DB_POOL_MIN_CONNS
               value: "0"
+            - name: INARI_DB_SERVER_REPLICAS
+              value: {{ .Values.replicaCount | quote }}
+            - name: INARI_DB_KUBEPROXY_REPLICAS
+              value: {{ .Values.kubeproxy.replicaCount | quote }}
+            - name: INARI_DB_MAINTENANCE_JOBS
+              value: {{ .Values.database.maintenanceJobs | quote }}
+            - name: INARI_DB_CONNECTION_HEADROOM
+              value: {{ .Values.database.connectionHeadroom | quote }}
+            - name: INARI_DB_CLUSTER_MAX_CONNECTIONS
+              value: {{ .Values.database.clusterMaxConnections | quote }}
             - name: INARI_OPENFGA_API_URL
               value: {{ .Values.openfga.url | quote }}
             - name: INARI_OIDC_ISSUER_URL
@@ -97,6 +107,8 @@ spec:
               value: {{ .Values.keycloak.baseUrl | quote }}
             - name: INARI_KEYCLOAK_REALM
               value: {{ .Values.keycloak.realm | quote }}
+            - name: INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS
+              value: {{ .Values.keycloak.accessTokenLifespanSeconds | quote }}
             - name: INARI_KEYCLOAK_CLIENT_ID
               valueFrom:
                 secretKeyRef:
@@ -122,4 +134,10 @@ spec:
               value: {{ .Values.outbox.retention.age | quote }}
             - name: INARI_OUTBOX_REPLAY_BATCH
               value: {{ .Values.outbox.replayBatch | quote }}
+            - name: INARI_NOTIFICATION_RETENTION_AGE
+              value: {{ .Values.outbox.retention.notificationAge | quote }}
+            - name: INARI_AUDIT_HOT_RETENTION_AGE
+              value: {{ .Values.outbox.retention.auditHotAge | quote }}
+            - name: INARI_AUDIT_ARCHIVE_RETENTION_AGE
+              value: {{ .Values.outbox.retention.auditArchiveAge | quote }}
 {{- end }}

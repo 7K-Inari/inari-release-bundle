@@ -160,6 +160,7 @@
       "type": "object",
       "properties": {
         "baseUrl": { "type": "string" },
+        "accessTokenLifespanSeconds": { "type": "integer", "minimum": 1, "maximum": 300 },
         "realm": { "type": "string", "minLength": 1 },
         "adminRole": { "type": "string", "minLength": 1 },
         "adminSecret": {
@@ -223,6 +224,8 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "age": { "type": "string" },
+            "notificationAge": { "type": "string" },
+            "auditHotAge": { "type": "string" },
             "auditArchiveAge": { "type": "string" },
             "interval": { "type": "string" },
             "batch": { "type": "integer", "minimum": 1 },
