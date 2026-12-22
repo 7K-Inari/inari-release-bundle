@@ -64,6 +64,12 @@ done
 for forbidden_role in realm-admin impersonation manage-events manage-authorization; do
   [[ " $roles " != *" $forbidden_role "* ]] || fail "forbidden Keycloak role $forbidden_role is assigned"
 done
+if ! grep -Fq 'if [ "$ROLE_NAME" != "create-realm" ]' "$TMP/platform-prod.yaml" || ! grep -Fq 'unexpected provisioner realm role' "$TMP/platform-prod.yaml"; then
+  fail 'provisioner does not revoke and verify default realm-role mappings'
+fi
+if ! grep -Fq 'manage-realm is retained only for the backup partial-export endpoint' "$TMP/platform-prod.yaml"; then
+  fail 'manage-realm rationale must be limited to partial-export'
+fi
 pass 'platform production rendering and realm security'
 
 # Server HA, external Redis, worker/gateway configuration and kubeproxy scope.

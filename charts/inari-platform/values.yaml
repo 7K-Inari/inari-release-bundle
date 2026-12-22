@@ -198,7 +198,8 @@ keycloak:
   # which requires the master realm's create-realm role — a role no
   # inari-realm identity can hold. Keycloak grants the creating service
   # account full admin on the realms it creates, so create-realm is the only
-  # standing grant needed. The client-setup PostSync job ensures the client
+  # standing grant needed. Default realm-role mappings are revoked and read back.
+  # The client-setup PostSync job ensures the client
   # + grant; the provisioner secret feeds the provider's
   # ClusterProviderConfig (charts/inari-platform-graphs).
   provisionerClient:
