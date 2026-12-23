@@ -100,6 +100,9 @@ for app in platform-config openfga inari-server inari-console; do
   check_yq "$TMP/gitops-prod.yaml" "select(.metadata.name == \"$app\") | .metadata.annotations[\"inari.io/profile\"] == \"production\"" "$app selects the production overlay"
 done
 yq 'select(.metadata.name == "openfga") | .spec.source.helm.valuesObject' "$TMP/gitops-prod.yaml" > "$TMP/openfga-prod-values.yaml"
+yq 'select(.metadata.name == "inari-server") | .spec.source.helm.valuesObject' "$TMP/gitops-prod.yaml" > "$TMP/server-gitops-prod-values.yaml"
+render inari-server charts/inari-server "$TMP/server-gitops-prod-values.yaml" "$TMP/server-gitops-prod.yaml"
+check_yq "$TMP/server-gitops-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_CREDENTIAL_KEK") | .valueFrom.secretKeyRef.name == "inari-credentials"] | length == 1' 'GitOps production server renders its credential KEK'
 
 validate_openfga() { # merged values file
   local values="$1"

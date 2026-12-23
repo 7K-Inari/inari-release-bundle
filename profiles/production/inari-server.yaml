@@ -61,6 +61,10 @@ spec:
             clientSecretKey: client-secret
         openfga:
           url: http://openfga:8080
+        credentialKek:
+          secret:
+            name: inari-credentials
+            key: credential-kek
         vault:
           addr: https://vault.example.org
           authMethod: kubernetes
