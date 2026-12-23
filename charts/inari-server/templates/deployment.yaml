@@ -132,7 +132,7 @@ spec:
             - name: INARI_OPENFGA_API_URL
               value: {{ .Values.openfga.url | quote }}
             {{- if and (eq .Values.cache.backend "redis") (not .Values.redis.enabled) (not .Values.redis.url) (not .Values.redis.urlSecret.name) }}
-            {{- fail "cache.backend=redis requires redis.enabled=true (subchart), redis.url (external Redis), or redis.urlSecret" }}
+            {{- fail "cache.backend=redis requires redis.enabled=true (subchart) or redis.url (external Redis)" }}
             {{- end }}
             - name: INARI_CACHE_BACKEND
               value: {{ .Values.cache.backend | quote }}
