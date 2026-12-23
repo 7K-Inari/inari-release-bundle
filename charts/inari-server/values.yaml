@@ -237,6 +237,7 @@ outbox:
   listenerEnabled: true
   retryMin: 1s
   retryMax: 30s
+  # Default and maximum events selected per maintenance replay page (1-1000).
   replayBatch: 100
   retention:
     enabled: true
@@ -274,7 +275,8 @@ maintenance:
     after: ""
     before: ""
     handlers: []
-    limit: 100
+    # Optional page-size override; null uses outbox.replayBatch and may not exceed it.
+    limit: null
   prune:
     olderThan: 720h
     batch: 500

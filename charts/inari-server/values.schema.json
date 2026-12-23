@@ -256,7 +256,12 @@
         "operation": { "type": "string", "enum": ["authz-rebuild", "authz-verify", "outbox-replay", "outbox-prune"] },
         "confirmBackup": { "type": "boolean" },
         "confirmWritersStopped": { "type": "boolean" },
-        "replay": { "type": "object" },
+        "replay": {
+          "type": "object",
+          "properties": {
+            "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000 }
+          }
+        },
         "prune": { "type": "object" }
       }
     },

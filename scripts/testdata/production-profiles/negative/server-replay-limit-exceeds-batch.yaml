@@ -1,0 +1,14 @@
+{
+  "outbox": {
+    "replayBatch": 25
+  },
+  "maintenance": {
+    "enabled": true,
+    "runID": "replay-limit",
+    "operation": "outbox-replay",
+    "replay": {
+      "eventIDs": [42],
+      "limit": 26
+    }
+  }
+}

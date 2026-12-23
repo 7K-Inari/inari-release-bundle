@@ -1,6 +1,7 @@
 {{- if .Values.maintenance.enabled }}
 {{- if not .Values.maintenance.runID }}{{ fail "maintenance.runID is required" }}{{ end }}
 {{- if and (eq .Values.maintenance.operation "authz-rebuild") (or (not .Values.maintenance.confirmBackup) (not .Values.maintenance.confirmWritersStopped)) }}{{ fail "authz rebuild requires backup and stopped-writer confirmations" }}{{ end }}
+{{- if and (ne .Values.maintenance.replay.limit nil) (gt (int .Values.maintenance.replay.limit) (int .Values.outbox.replayBatch)) }}{{ fail "maintenance.replay.limit must not exceed outbox.replayBatch" }}{{ end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -74,8 +75,10 @@ spec:
             - --handler
             - {{ . | quote }}
             {{- end }}
+            {{- if ne .Values.maintenance.replay.limit nil }}
             - --limit
             - {{ .Values.maintenance.replay.limit | quote }}
+            {{- end }}
             {{- end }}
           env:
             - name: INARI_DEPLOYMENT_PROFILE
