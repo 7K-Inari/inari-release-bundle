@@ -128,7 +128,7 @@ returns an empty theme so its realm remains read-only.
 {{- end -}}
 {{- end -}}
 
-{{/* Render one canonical realm document with explicit token bounds on every chart-managed client. */}}
+{{/* Render one canonical realm document; production also pins every client explicitly while development inherits the realm bound. */}}
 {{- define "platform-config.realmJSON" -}}
 {{- $realm := tpl (.Files.Get "files/realm-inari.json") . | fromJson -}}
 {{- $_ := set $realm "accessTokenLifespan" (int .Values.keycloak.accessTokenLifespanSeconds) -}}
@@ -137,13 +137,15 @@ returns an empty theme so its realm remains read-only.
 {{- end -}}
 {{- $overrides := .Values.keycloak.clientAccessTokenLifespanSeconds | default dict -}}
 {{- range $client := ($realm.clients | default list) -}}
-  {{- $seconds := int $realm.accessTokenLifespan -}}
-  {{- if hasKey $overrides $client.clientId -}}
-    {{- $seconds = int (get $overrides $client.clientId) -}}
+  {{- if eq $.Values.profile "production" -}}
+    {{- $seconds := int $realm.accessTokenLifespan -}}
+    {{- if hasKey $overrides $client.clientId -}}
+      {{- $seconds = int (get $overrides $client.clientId) -}}
+    {{- end -}}
+    {{- $attributes := $client.attributes | default dict -}}
+    {{- $_ := set $attributes "access.token.lifespan" (printf "%d" $seconds) -}}
+    {{- $_ := set $client "attributes" $attributes -}}
   {{- end -}}
-  {{- $attributes := $client.attributes | default dict -}}
-  {{- $_ := set $attributes "access.token.lifespan" (printf "%d" $seconds) -}}
-  {{- $_ := set $client "attributes" $attributes -}}
 {{- end -}}
 {{- toJson $realm -}}
 {{- end -}}
