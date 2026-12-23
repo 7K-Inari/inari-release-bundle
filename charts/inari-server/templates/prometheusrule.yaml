@@ -1,0 +1,41 @@
+{{- if .Values.monitoring.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "inari-server.fullname" . }}
+  labels:
+    {{- include "inari-server.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.prometheusRule.labels }}{{ toYaml . | nindent 4 }}{{- end }}
+spec:
+  groups:
+    - name: inari-server-delivery
+      rules:
+        - alert: InariOutboxOldestUndeliveredHigh
+          expr: inari_outbox_delivery_oldest_age_seconds > 30
+          for: 2m
+          labels: {severity: warning}
+          annotations: {summary: "Inari has an undelivered event older than 30 seconds"}
+        - alert: InariOutboxDeadLettersPresent
+          expr: increase(inari_outbox_delivery_outcomes_total{outcome="dead_letter"}[5m]) > 0
+          labels: {severity: critical}
+          annotations: {summary: "Inari recorded an outbox dead letter"}
+        - alert: InariOutboxReplayFailed
+          expr: increase(inari_outbox_replay_events_total{result="failed"}[5m]) > 0
+          labels: {severity: critical}
+          annotations: {summary: "Inari outbox replay failed"}
+        - alert: InariAgentSessionRenewalFailing
+          expr: increase(inari_agent_session_renewal_operations_total{result="error"}[5m]) > 0
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "Agent session renewal is failing"}
+        - alert: InariAuthorizationReconciliationStale
+          expr: time() - inari_authz_reconciliation_last_success_timestamp_seconds > 120
+          for: 2m
+          labels: {severity: critical}
+          annotations: {summary: "Authorization reconciliation has not succeeded recently"}
+        - alert: InariDatabasePoolNearSaturation
+          expr: inari_db_pool_acquired_connections / inari_db_pool_max_connections > 0.85
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "Inari database pool is near saturation"}
+{{- end }}

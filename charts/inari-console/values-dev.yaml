@@ -1,0 +1,6 @@
+profile: development
+replicaCount: 1
+keycloakUrl: http://localhost:8080
+pdb:
+  enabled: true
+  minAvailable: 1

@@ -1,0 +1,37 @@
+profile: production
+replicaCount: 2
+keycloakUrl: https://auth.example.org
+keycloakRealm: inari
+keycloakClientId: inari-ui
+nginx:
+  corsOrigins:
+    - https://inari.example.org
+    - https://auth.example.org
+pdb:
+  enabled: true
+  minAvailable: 1
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: inari-console
+              app.kubernetes.io/instance: inari-console
+          topologyKey: kubernetes.io/hostname
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: inari-console
+        app.kubernetes.io/instance: inari-console
+gateway:
+  name: internet-gateway
+  namespace: istio
+  sectionName: https
+route:
+  enabled: true
+  hostnames:
+    - inari.example.org

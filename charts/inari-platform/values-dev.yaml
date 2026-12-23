@@ -1,3 +1,5 @@
+profile: development
+
 # kind-cluster friendly overrides for `make dev-up` (consumed via
 # gitops/values/platform-config-dev.yaml — keep them in sync).
 # Small footprints, but persistence stays enabled so backup/restore

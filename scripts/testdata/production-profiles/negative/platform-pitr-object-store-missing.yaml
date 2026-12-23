@@ -1,0 +1,7 @@
+{
+  "postgresql": {
+    "backup": {
+      "objectStoreName": ""
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{{- if and .Values.keycloak.enabled .Values.keycloak.pdb.enabled (ge (int .Values.keycloak.instances) 2) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: keycloak
+  labels:
+    {{- include "platform-config.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.keycloak.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: keycloak
+      app.kubernetes.io/instance: keycloak
+{{- end }}

@@ -1,4 +1,6 @@
 # Default values for inari-server.
+# development preserves local usability; production enables strict validation.
+profile: development
 
 # Keep at 1 for dev/e2e. Scaling to >= 2 automatically enables the PDB and
 # pod anti-affinity below.
@@ -42,6 +44,7 @@ pdb:
 # replicaCount >= 2.
 podAntiAffinity:
   enabled: true
+  type: preferred
   topologyKey: kubernetes.io/hostname
 
 # Strictly opt-in (cluster topology dependent). Complements the hostname
@@ -113,6 +116,9 @@ kubeproxy:
       periodSeconds: 10
       timeoutSeconds: 2
       failureThreshold: 3
+  pool:
+    maxConns: 8
+    minConns: 1
   # Extra INARI_* env vars for the kubeproxy container only.
   extraEnv: []
   resources:
@@ -127,6 +133,19 @@ database:
   secret:
     name: inari-db
     uriKey: inari-uri
+  # Declared mode is checked against the secret URI by the production binary.
+  sslMode: disable
+  clusterMaxConnections: 100
+  connectionHeadroom: 16
+  maintenanceJobs: 1
+  pool:
+    maxConns: 20
+    minConns: 2
+    maxLifetime: 30m
+    maxLifetimeJitter: 5m
+    maxIdleTime: 5m
+    healthCheckPeriod: 30s
+    connectTimeout: 5s
 
 # OpenFGA authorization service endpoint.
 openfga:
@@ -148,70 +167,11 @@ redis:
   architecture: standalone
   auth:
     enabled: false
-  # BYO Redis URL (redis://[:password@]host:6379/db). When set with
-  # cache.backend=redis, used instead of the subchart service URL.
+  # BYO Redis URL for development; production uses urlSecret with a rediss URL.
   url: ""
-
-# NATS event bus (ADR-0014): REQUIRED — the server refuses to boot without
-# JetStream (outbox relay → stream INARI_OUTBOX; per-handler durable
-# consumer groups). Default: in-cluster single-node subchart (dev/e2e
-# posture). Production: enabled=false + url pointing at an external cluster
-# (comma-separated endpoint list works, e.g.
-# "nats://nats-0.nats-headless:4222,nats://nats-1.nats-headless:4222") +
-# streamReplicas matching the cluster size.
-nats:
-  enabled: true
-  # BYO NATS URL (used instead of the subchart service when set).
-  url: ""
-  # JetStream replica count for the INARI_OUTBOX stream.
-  streamReplicas: 1
-  # Disable the unhardened utility pod by default; in-cluster verification
-  # environments can opt in with equivalent restricted security contexts.
-  natsBox:
-    enabled: false
-  podTemplate:
-    merge:
-      spec:
-        securityContext:
-          runAsNonRoot: true
-          runAsUser: 10001
-          runAsGroup: 10001
-          fsGroup: 10001
-          seccompProfile:
-            type: RuntimeDefault
-  reloader:
-    merge:
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
-  promExporter:
-    merge:
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
-  # Subchart settings (single-node JetStream, small PVC — dev posture).
-  config:
-    jetstream:
-      enabled: true
-      fileStore:
-        enabled: true
-        pvc:
-          size: 1Gi
-  container:
-    merge:
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
-      resources:
-        requests:
-          cpu: 50m
-          memory: 128Mi
+  urlSecret:
+    name: ""
+    key: url
 
 # External feature-flag provider (ADR-0016 follow-up). When flipt.enabled
 # (below) or flagsProvider.url is set, the server is configured with
@@ -257,6 +217,7 @@ oidc:
   issuerUrl: ""
 
 keycloak:
+  accessTokenLifespanSeconds: 300
   # Base URL of the platform Keycloak (used for the derived issuer URL and
   # INARI_KEYCLOAK_BASE_URL).
   baseUrl: ""
@@ -267,6 +228,63 @@ keycloak:
     name: inari-keycloak-admin
     clientIdKey: client-id
     clientSecretKey: client-secret
+
+# PostgreSQL worker and recovery-aware replay/retention bounds.
+outbox:
+  pollInterval: 1s
+  workerBatch: 32
+  claimLease: 30s
+  listenerEnabled: true
+  retryMin: 1s
+  retryMax: 30s
+  # Default and maximum events selected per maintenance replay page (1-1000).
+  replayBatch: 100
+  retention:
+    enabled: true
+    age: 720h
+    notificationAge: 720h
+    auditHotAge: 720h
+    auditArchiveAge: 2160h
+    interval: 15m
+    batch: 500
+    maxBatches: 4
+
+agentGateway:
+  sessionTTL: 30s
+  sessionRenewInterval: 10s
+  sessionRenewJitter: 2s
+  listenerReconnectMax: 5s
+  commandRetryAfter: 30s
+  commandPollInterval: 30s
+  commandPollJitter: 7500ms
+  commandAckFallback: 5s
+  pingInterval: 30s
+
+# One-shot operator Job; disabled during normal production operation.
+maintenance:
+  enabled: false
+  runID: ""
+  operation: authz-verify
+  confirmBackup: false
+  confirmWritersStopped: false
+  replay:
+    all: false
+    eventIDs: []
+    orgID: ""
+    eventType: ""
+    after: ""
+    before: ""
+    handlers: []
+    # Optional page-size override; null uses outbox.replayBatch and may not exceed it.
+    limit: null
+  prune:
+    olderThan: 720h
+    batch: 500
+
+monitoring:
+  prometheusRule:
+    enabled: false
+    labels: {}
 
 # Extra INARI_* env vars, e.g. - name: INARI_LOG_LEVEL / value: debug
 extraEnv: []
@@ -283,6 +301,12 @@ agent:
 # (dev/e2e filesystem git backend).
 extraVolumes: []
 extraVolumeMounts: []
+
+# Envelope encryption KEK for notification HMAC and existing credential vaults.
+credentialKek:
+  secret:
+    name: ""
+    key: credential-kek
 
 # Platform Vault for ESO delivery of per-cluster OIDC client secrets
 # (registration exchange). Without addr, cluster registration fails
@@ -329,7 +353,7 @@ route:
   # Dedicated kubeproxy hostnames (e.g. ["kubectl.example.org"]): rendered
   # as an HTTPRoute routing ALL paths to inari-kubeproxy — both user
   # kubectl (/api/v1/tenants/*/proxy/*) and tunnel-agent streams
-  # (/inari.tunnel.v1.TunnelService). Requires kubeproxy.enabled=true.
+  # (/inari.tunnel.v2.TunnelService). Requires kubeproxy.enabled=true.
   kubeproxyHostnames: []
   # Extra annotations (e.g. external-dns/cloudflare-proxy).
   annotations: {}

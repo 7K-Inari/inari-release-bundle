@@ -12,18 +12,11 @@ maintainers:
 # Optional in-cluster Redis for the cache layer (ADR-0010). Disabled by
 # default; enable with --set redis.enabled=true (or set cache.backend=redis
 # with redis.url for an external instance).
-# In-cluster NATS JetStream event bus (ADR-0014). ENABLED by default
-# (single-node dev posture) because the server refuses to boot without it;
-# production sets nats.enabled=false + nats.url for an external cluster.
 dependencies:
   - name: redis
     version: 28.3.10
     repository: https://charts.bitnami.com/bitnami
     condition: redis.enabled
-  - name: nats
-    version: 2.15.2
-    repository: https://nats-io.github.io/k8s/helm/charts
-    condition: nats.enabled
   # Optional Flipt feature-flag UI/backend (ADR-0016 external provider,
   # OpenFeature OFREP). Disabled by default; enable with flipt.enabled=true.
   # Fully open source (Apache-2.0), built-in UI, OSS OIDC login.

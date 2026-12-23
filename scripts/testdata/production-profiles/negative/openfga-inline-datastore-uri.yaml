@@ -1,0 +1,5 @@
+{
+  "datastore": {
+    "uri": "postgres://openfga@postgres/openfga?sslmode=verify-full"
+  }
+}

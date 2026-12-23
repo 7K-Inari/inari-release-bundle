@@ -14,5 +14,5 @@ metadata:
 spec:
   keycloakCRName: {{ .Values.keycloak.external.importInto.name | default "keycloak" }}
   realm:
-    {{- tpl (.Files.Get "files/realm-inari.json") . | fromJson | toYaml | nindent 4 }}
+    {{- include "platform-config.realmJSON" . | fromJson | toYaml | nindent 4 }}
 {{- end }}

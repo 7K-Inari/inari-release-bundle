@@ -1,0 +1,67 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: openfga
+  annotations:
+    inari.io/profile: production
+spec:
+  source:
+    helm:
+      valuesObject:
+        fullnameOverride: openfga
+        replicaCount: 2
+        autoscaling:
+          enabled: false
+        deploymentStrategy:
+          type: RollingUpdate
+          rollingUpdate:
+            maxUnavailable: 0
+            maxSurge: 1
+        datastore:
+          engine: postgres
+          existingSecret: inari-db
+          secretKeys:
+            uriKey: openfga-uri
+          migrationType: initContainer
+          maxOpenConns: 10
+        playground:
+          enabled: false
+        podSecurityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          seccompProfile:
+            type: RuntimeDefault
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: openfga
+                      app.kubernetes.io/instance: openfga
+                  topologyKey: kubernetes.io/hostname
+        topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: topology.kubernetes.io/zone
+            whenUnsatisfiable: DoNotSchedule
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: openfga
+                app.kubernetes.io/instance: openfga
+        extraObjects:
+          - apiVersion: policy/v1
+            kind: PodDisruptionBudget
+            metadata:
+              name: openfga
+            spec:
+              minAvailable: 1
+              selector:
+                matchLabels:
+                  app.kubernetes.io/name: openfga
+                  app.kubernetes.io/instance: openfga

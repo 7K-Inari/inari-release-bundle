@@ -1,0 +1,5 @@
+{
+  "redis": {
+    "url": "redis://redis.internal:6379/0"
+  }
+}

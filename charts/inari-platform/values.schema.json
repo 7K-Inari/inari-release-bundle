@@ -2,6 +2,10 @@
   "title": "inari-platform values",
   "type": "object",
   "properties": {
+    "profile": {
+      "type": "string",
+      "enum": ["development", "production"]
+    },
     "gateway": {
       "type": "object",
       "description": "parentRef to an ALREADY-EXISTING Gateway. The chart never creates a Gateway/GatewayClass; a Gateway controller and Gateway must be deployed beforehand. Required (gateway.name) when any *.route.enabled=true.",
@@ -22,6 +26,26 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "instances": { "type": "integer", "minimum": 1 },
+        "sslMode": { "type": "string", "enum": ["disable", "require", "verify-ca", "verify-full"] },
+        "enablePDB": { "type": "boolean" },
+        "maxConnections": { "type": "integer", "minimum": 1 },
+        "connectionHeadroom": { "type": "integer", "minimum": 0 },
+        "antiAffinity": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "type": { "type": "string", "enum": ["preferred", "required"] },
+            "topologyKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "certificates": {
+          "type": "object",
+          "properties": {
+            "serverTLSSecret": { "type": "string" },
+            "serverCASecret": { "type": "string" }
+          }
         },
         "backup": {
           "type": "object",
@@ -98,6 +122,28 @@
         "enabled": {
           "type": "boolean"
         },
+        "instances": { "type": "integer", "minimum": 1 },
+        "accessTokenLifespanSeconds": { "type": "integer", "minimum": 1, "maximum": 300 },
+        "clientAccessTokenLifespanSeconds": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 300 }
+        },
+        "tlsSecret": { "type": "string" },
+        "pdb": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minAvailable": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "antiAffinity": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "topologyKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "extraAdminRoles": { "type": "array", "items": { "type": "string" } },
         "theme": {
           "type": "object",
           "description": "Inari login theme for the bundled Keycloak instance; ignored when keycloak.enabled=false.",
@@ -239,6 +285,9 @@
             "clientId": {
               "type": "string"
             },
+            "existingSecret": { "type": "string" },
+            "clientIdKey": { "type": "string" },
+            "clientSecretKey": { "type": "string" },
             "secret": {
               "type": "string"
             }
@@ -354,6 +403,14 @@
             }
           }
         }
+      }
+    },
+    "connectionBudget": {
+      "type": "object",
+      "properties": {
+        "serverReplicas": { "type": "integer", "minimum": 1 },
+        "kubeproxyReplicas": { "type": "integer", "minimum": 0 },
+        "maintenanceJobs": { "type": "integer", "minimum": 0 }
       }
     },
     "dataProtection": {

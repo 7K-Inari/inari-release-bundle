@@ -1,0 +1,7 @@
+{
+  "keycloak": {
+    "realmSync": {
+      "enabled": false
+    }
+  }
+}

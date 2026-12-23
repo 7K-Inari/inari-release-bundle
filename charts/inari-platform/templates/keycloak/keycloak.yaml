@@ -30,7 +30,10 @@ spec:
       name: {{ include "platform-config.dbSecretName" . }}
       key: keycloak-password
   http:
-    httpEnabled: true
+    httpEnabled: {{ not .Values.keycloak.tlsSecret }}
+    {{- with .Values.keycloak.tlsSecret }}
+    tlsSecret: {{ . }}
+    {{- end }}
   # Ingress is disabled: exposure goes through the chart's HTTPRoute
   # (keycloak.route) against a pre-existing Gateway instead.
   ingress:
@@ -44,15 +47,26 @@ spec:
   resources:
     {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- if .Values.keycloak.theme.enabled }}
-  # The operator's pod-template extension is intentionally confined to this
-  # read-only theme mount. The chart revision forces a rollout when assets change.
+  {{- if or .Values.keycloak.theme.enabled .Values.keycloak.antiAffinity.enabled }}
+  # The pod-template extension carries only the read-only theme and scheduling rules.
   unsupported:
     podTemplate:
       metadata:
         annotations:
           inari.io/login-theme-revision: {{ .Chart.Version | quote }}
       spec:
+        {{- if .Values.keycloak.antiAffinity.enabled }}
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: keycloak
+                      app.kubernetes.io/instance: keycloak
+                  topologyKey: {{ .Values.keycloak.antiAffinity.topologyKey }}
+        {{- end }}
+        {{- if .Values.keycloak.theme.enabled }}
         containers:
           - volumeMounts:
               - name: inari-login-theme
@@ -79,5 +93,6 @@ spec:
                   path: login/resources/fonts/Geist-Variable.woff2
                 - key: GeistMono-Variable.woff2
                   path: login/resources/fonts/GeistMono-Variable.woff2
+        {{- end }}
   {{- end }}
 {{- end }}

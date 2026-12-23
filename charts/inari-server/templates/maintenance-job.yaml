@@ -1,0 +1,157 @@
+{{- if .Values.maintenance.enabled }}
+{{- if not .Values.maintenance.runID }}{{ fail "maintenance.runID is required" }}{{ end }}
+{{- if and (eq .Values.maintenance.operation "authz-rebuild") (or (not .Values.maintenance.confirmBackup) (not .Values.maintenance.confirmWritersStopped)) }}{{ fail "authz rebuild requires backup and stopped-writer confirmations" }}{{ end }}
+{{- if and (ne .Values.maintenance.replay.limit nil) (gt (int .Values.maintenance.replay.limit) (int .Values.outbox.replayBatch)) }}{{ fail "maintenance.replay.limit must not exceed outbox.replayBatch" }}{{ end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-maintenance-%s" (include "inari-server.fullname" .) .Values.maintenance.runID | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "inari-server.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: maintenance
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          args:
+            {{- if eq .Values.maintenance.operation "authz-rebuild" }}
+            - authz
+            - rebuild
+            - --confirm-backup
+            - --confirm-writers-stopped
+            {{- else if eq .Values.maintenance.operation "authz-verify" }}
+            - authz
+            - verify
+            {{- else if eq .Values.maintenance.operation "outbox-prune" }}
+            - outbox
+            - prune
+            - --older-than
+            - {{ .Values.maintenance.prune.olderThan | quote }}
+            - --batch
+            - {{ .Values.maintenance.prune.batch | quote }}
+            {{- else }}
+            - outbox
+            - replay
+            {{- if .Values.maintenance.replay.all }}
+            - --all
+            {{- end }}
+            {{- range .Values.maintenance.replay.eventIDs }}
+            - --event-id
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.maintenance.replay.orgID }}
+            - --org-id
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.maintenance.replay.eventType }}
+            - --event-type
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.maintenance.replay.after }}
+            - --after
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.maintenance.replay.before }}
+            - --before
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.maintenance.replay.handlers }}
+            - --handler
+            - {{ . | quote }}
+            {{- end }}
+            {{- if ne .Values.maintenance.replay.limit nil }}
+            - --limit
+            - {{ .Values.maintenance.replay.limit | quote }}
+            {{- end }}
+            {{- end }}
+          env:
+            - name: INARI_DEPLOYMENT_PROFILE
+              value: {{ .Values.profile | quote }}
+            - name: INARI_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.secret.name }}
+                  key: {{ .Values.database.secret.uriKey }}
+            - name: INARI_DB_POOL_MAX_CONNS
+              value: "4"
+            - name: INARI_DB_POOL_MIN_CONNS
+              value: "0"
+            - name: INARI_DB_SERVER_REPLICAS
+              value: {{ .Values.replicaCount | quote }}
+            - name: INARI_DB_KUBEPROXY_REPLICAS
+              value: {{ .Values.kubeproxy.replicaCount | quote }}
+            - name: INARI_DB_MAINTENANCE_JOBS
+              value: {{ .Values.database.maintenanceJobs | quote }}
+            - name: INARI_DB_CONNECTION_HEADROOM
+              value: {{ .Values.database.connectionHeadroom | quote }}
+            - name: INARI_DB_CLUSTER_MAX_CONNECTIONS
+              value: {{ .Values.database.clusterMaxConnections | quote }}
+            - name: INARI_OPENFGA_API_URL
+              value: {{ .Values.openfga.url | quote }}
+            - name: INARI_OIDC_ISSUER_URL
+              value: {{ include "inari-server.oidcIssuerUrl" . | quote }}
+            - name: INARI_KEYCLOAK_BASE_URL
+              value: {{ .Values.keycloak.baseUrl | quote }}
+            - name: INARI_KEYCLOAK_REALM
+              value: {{ .Values.keycloak.realm | quote }}
+            - name: INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS
+              value: {{ .Values.keycloak.accessTokenLifespanSeconds | quote }}
+            - name: INARI_KEYCLOAK_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.adminSecret.name }}
+                  key: {{ .Values.keycloak.adminSecret.clientIdKey }}
+            - name: INARI_KEYCLOAK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.adminSecret.name }}
+                  key: {{ .Values.keycloak.adminSecret.clientSecretKey }}
+            - name: INARI_CACHE_BACKEND
+              value: {{ .Values.cache.backend | quote }}
+            {{- if eq .Values.cache.backend "redis" }}
+            - name: INARI_REDIS_URL
+              {{- if .Values.redis.urlSecret.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.urlSecret.name }}
+                  key: {{ .Values.redis.urlSecret.key }}
+              {{- else }}
+              value: {{ include "inari-server.redisUrl" . | quote }}
+              {{- end }}
+            {{- end }}
+            - name: INARI_AGENT_INSTANCE_ID
+              value: {{ printf "maintenance-%s" .Values.maintenance.runID | quote }}
+            - name: INARI_OUTBOX_RETENTION_AGE
+              value: {{ .Values.outbox.retention.age | quote }}
+            - name: INARI_OUTBOX_REPLAY_BATCH
+              value: {{ .Values.outbox.replayBatch | quote }}
+            - name: INARI_NOTIFICATION_RETENTION_AGE
+              value: {{ .Values.outbox.retention.notificationAge | quote }}
+            - name: INARI_AUDIT_HOT_RETENTION_AGE
+              value: {{ .Values.outbox.retention.auditHotAge | quote }}
+            - name: INARI_AUDIT_ARCHIVE_RETENTION_AGE
+              value: {{ .Values.outbox.retention.auditArchiveAge | quote }}
+            {{- if .Values.credentialKek.secret.name }}
+            - name: INARI_CREDENTIAL_KEK
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.credentialKek.secret.name }}
+                  key: {{ .Values.credentialKek.secret.key }}
+            {{- end }}
+{{- end }}

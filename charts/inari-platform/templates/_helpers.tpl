@@ -85,7 +85,11 @@ Explicit keycloak.baseUrl always wins.
 {{- if .Values.keycloak.baseUrl -}}
 {{- .Values.keycloak.baseUrl -}}
 {{- else if .Values.keycloak.enabled -}}
+{{- if .Values.keycloak.tlsSecret -}}
+{{- "https://keycloak-service:8443" -}}
+{{- else -}}
 {{- "http://keycloak-service:8080" -}}
+{{- end -}}
 {{- else -}}
 {{- required "keycloak.external.baseUrl is required when keycloak.enabled=false" .Values.keycloak.external.baseUrl -}}
 {{- end -}}
@@ -96,17 +100,19 @@ Keycloak admin client credentials secret + keys: bundled chart-created secret
 or an external one synced from Vault.
 */}}
 {{- define "platform-config.keycloakAdminSecretName" -}}
-{{- if .Values.keycloak.enabled -}}
+{{- if .Values.keycloak.adminClient.existingSecret -}}
+{{- .Values.keycloak.adminClient.existingSecret -}}
+{{- else if .Values.keycloak.enabled -}}
 {{- "inari-keycloak-admin" -}}
 {{- else -}}
 {{- required "keycloak.external.adminSecret.name is required when keycloak.enabled=false" .Values.keycloak.external.adminSecret.name -}}
 {{- end -}}
 {{- end -}}
 {{- define "platform-config.keycloakAdminClientIdKey" -}}
-{{- if .Values.keycloak.enabled -}}client-id{{- else -}}{{ .Values.keycloak.external.adminSecret.clientIdKey | default "client-id" }}{{- end -}}
+{{- if .Values.keycloak.adminClient.existingSecret -}}{{ .Values.keycloak.adminClient.clientIdKey }}{{- else if .Values.keycloak.enabled -}}client-id{{- else -}}{{ .Values.keycloak.external.adminSecret.clientIdKey | default "client-id" }}{{- end -}}
 {{- end -}}
 {{- define "platform-config.keycloakAdminClientSecretKey" -}}
-{{- if .Values.keycloak.enabled -}}client-secret{{- else -}}{{ .Values.keycloak.external.adminSecret.clientSecretKey | default "client-secret" }}{{- end -}}
+{{- if .Values.keycloak.adminClient.existingSecret -}}{{ .Values.keycloak.adminClient.clientSecretKey }}{{- else if .Values.keycloak.enabled -}}client-secret{{- else -}}{{ .Values.keycloak.external.adminSecret.clientSecretKey | default "client-secret" }}{{- end -}}
 {{- end -}}
 
 {{/*
@@ -120,4 +126,26 @@ returns an empty theme so its realm remains read-only.
 {{- if .Values.keycloak.enabled -}}
 {{- if .Values.keycloak.theme.enabled -}}inari{{- else -}}keycloak.v2{{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/* Render one canonical realm document; production also pins every client explicitly while development inherits the realm bound. */}}
+{{- define "platform-config.realmJSON" -}}
+{{- $realm := tpl (.Files.Get "files/realm-inari.json") . | fromJson -}}
+{{- $_ := set $realm "accessTokenLifespan" (int .Values.keycloak.accessTokenLifespanSeconds) -}}
+{{- if eq .Values.profile "production" -}}
+{{- $_ := set $realm "users" (list) -}}
+{{- end -}}
+{{- $overrides := .Values.keycloak.clientAccessTokenLifespanSeconds | default dict -}}
+{{- range $client := ($realm.clients | default list) -}}
+  {{- if eq $.Values.profile "production" -}}
+    {{- $seconds := int $realm.accessTokenLifespan -}}
+    {{- if hasKey $overrides $client.clientId -}}
+      {{- $seconds = int (get $overrides $client.clientId) -}}
+    {{- end -}}
+    {{- $attributes := $client.attributes | default dict -}}
+    {{- $_ := set $attributes "access.token.lifespan" (printf "%d" $seconds) -}}
+    {{- $_ := set $client "attributes" $attributes -}}
+  {{- end -}}
+{{- end -}}
+{{- toJson $realm -}}
 {{- end -}}

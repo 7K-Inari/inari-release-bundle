@@ -1,0 +1,5 @@
+{
+  "keycloak": {
+    "accessTokenLifespanSeconds": 301
+  }
+}

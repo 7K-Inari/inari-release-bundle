@@ -1,0 +1,5 @@
+{
+  "kubeproxy": {
+    "replicaCount": 2
+  }
+}

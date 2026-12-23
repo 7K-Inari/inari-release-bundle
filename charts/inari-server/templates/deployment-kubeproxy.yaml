@@ -76,13 +76,24 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.database.secret.name }}
                   key: {{ .Values.database.secret.uriKey }}
+            - name: INARI_DB_POOL_MAX_CONNS
+              value: {{ .Values.kubeproxy.pool.maxConns | quote }}
+            - name: INARI_DB_POOL_MIN_CONNS
+              value: {{ .Values.kubeproxy.pool.minConns | quote }}
             - name: INARI_OPENFGA_API_URL
               value: {{ .Values.openfga.url | quote }}
             - name: INARI_CACHE_BACKEND
               value: {{ .Values.cache.backend | quote }}
             {{- if eq .Values.cache.backend "redis" }}
             - name: INARI_REDIS_URL
+              {{- if .Values.redis.urlSecret.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.urlSecret.name }}
+                  key: {{ .Values.redis.urlSecret.key }}
+              {{- else }}
               value: {{ include "inari-server.redisUrl" . | quote }}
+              {{- end }}
             {{- end }}
             - name: INARI_OIDC_ISSUER_URL
               value: {{ include "inari-server.oidcIssuerUrl" . | quote }}

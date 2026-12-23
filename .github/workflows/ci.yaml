@@ -41,11 +41,14 @@ jobs:
       - name: helm lint
         run: |
           helm lint charts/inari-platform
-          # inari-server has subchart deps (redis, nats) that must resolve first
+          # inari-server has subchart deps (redis, flipt) that must resolve first
           helm dependency build charts/inari-server
           helm lint charts/inari-server
           helm lint charts/inari-console
           helm lint charts/inari-platform-graphs --set keycloak.enabled=true --set keycloak.issuerBaseURL=https://keycloak.example.org
+
+      - name: Production profile validation
+        run: scripts/test-production-profiles.sh
 
       - name: Offline GitHub Actions validation
         run: |
@@ -59,6 +62,8 @@ jobs:
         run: |
           kubectl kustomize gitops/operators/keycloak-operator > /dev/null
           kubectl kustomize gitops/operators/crossplane-provider-keycloak > /dev/null
+          kubectl kustomize profiles/development > /dev/null
+          kubectl kustomize profiles/production > /dev/null
           # every Application points at a declared sync wave
           for f in gitops/operators/*.yaml gitops/platform/*.yaml gitops/apps/*.yaml; do
             grep -q 'argocd.argoproj.io/sync-wave' "$f" || { echo "$f: missing sync-wave annotation"; exit 1; }

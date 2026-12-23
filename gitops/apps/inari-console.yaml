@@ -9,6 +9,7 @@ metadata:
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "3"
+    inari.io/profile: development
 spec:
   project: inari
   source:
@@ -17,7 +18,8 @@ spec:
     targetRevision: 0.4.0
     helm:
       releaseName: inari-console
-      values: |
+      valuesObject:
+        profile: development
         keycloakUrl: http://keycloak.local:8080
         keycloakRealm: inari
         keycloakClientId: inari-ui

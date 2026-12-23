@@ -11,7 +11,6 @@ spec:
     # separator): covers ghcr.io/7k-inari/<repo>/charts/<chart>.
     - "ghcr.io/7k-inari/**"
     - "https://cloudnative-pg.github.io/charts"
-    - "https://nats-io.github.io/k8s/helm/charts/"
     - "https://openfga.github.io/helm-charts"
     # Official dexidp chart — server-rendered per-tenant-cluster Dex
     # (inari-server internal/clusterdex) and the dev-only gitops/dev/dex.yaml.

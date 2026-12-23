@@ -18,7 +18,7 @@ cluster and applies these manifests.
 | -2 | `kro` | OCI helm `registry.k8s.io/kro/charts/kro` |
 | -2 | `crossplane-provider-keycloak` | kustomize `gitops/operators/crossplane-provider-keycloak` (Provider CR; no ProviderConfig yet) |
 | 0 | `platform-config` | `charts/inari-platform` in this repo (chart name `inari-platform`: CNPG Cluster, `inari-db` secrets, Keycloak CR, realm import + PostSync jobs) |
-| 1 | `nats`, `openfga` | upstream helm charts |
+| 1 | `openfga` | upstream helm chart; internal event delivery uses PostgreSQL workers |
 | 1 | `platform-rgd` | helm `charts/inari-platform-graphs` in this repo — tenantnamespace RGD + Keycloak XRs (`keycloak.enabled` since Phase 3) |
 | 3 | `inari-server`, `inari-console` | OCI `ghcr.io/7k-inari/charts/...` (charts live in and release from this repo) |
 
