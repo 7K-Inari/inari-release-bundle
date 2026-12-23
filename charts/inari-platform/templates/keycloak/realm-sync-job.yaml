@@ -64,6 +64,10 @@ spec:
               value: /config/realm-inari.json
             - name: IMPORT_REPLACE-PLACEHOLDERS
               value: "false"
+            # Remote state limits deletion to config-cli-managed resources;
+            # server-created Organizations, groups and per-cluster clients survive.
+            - name: IMPORT_REMOTESTATE_ENABLED
+              value: {{ .Values.keycloak.realmSync.preserveRuntimeResources | quote }}
           volumeMounts:
             - name: realm
               mountPath: /config

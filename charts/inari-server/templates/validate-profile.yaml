@@ -11,7 +11,7 @@
 {{- if .Values.redis.url }}{{ fail "production plaintext Redis URL is forbidden; use rediss in urlSecret" }}{{ end }}
 {{- if ne .Values.database.sslMode "verify-full" }}{{ fail "production database.sslMode must be verify-full" }}{{ end }}
 {{- if lt (int .Values.database.pool.maxConns) 6 }}{{ fail "production server pool must reserve two listeners and four query connections" }}{{ end }}
-{{- $required := add (add (mul 20 (int .Values.replicaCount)) (mul 8 (int .Values.kubeproxy.replicaCount))) (add (mul 4 (int .Values.database.maintenanceJobs)) (int .Values.database.connectionHeadroom)) -}}
+{{- $required := add (add (mul (int .Values.database.pool.maxConns) (int .Values.replicaCount)) (mul (int .Values.kubeproxy.pool.maxConns) (int .Values.kubeproxy.replicaCount))) (add (mul 4 (int .Values.database.maintenanceJobs)) (int .Values.database.connectionHeadroom)) -}}
 {{- if lt (int .Values.database.clusterMaxConnections) $required }}{{ fail (printf "production database ceiling %d is below 20S+8K+4J+H=%d" (int .Values.database.clusterMaxConnections) $required) }}{{ end }}
 {{- if not (hasPrefix "https://" .Values.oidc.issuerUrl) }}{{ fail "production OIDC issuer must use https" }}{{ end }}
 {{- if not (hasPrefix "https://" .Values.keycloak.baseUrl) }}{{ fail "production Keycloak base URL must use https" }}{{ end }}

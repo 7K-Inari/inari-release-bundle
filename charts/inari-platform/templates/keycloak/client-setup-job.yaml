@@ -121,6 +121,9 @@ spec:
                 [ "$code" = "204" ] || { echo "$ROLE_NAME role assignment failed (HTTP $code)" >&2; exit 1; }
               done
               MAPPINGS=$(curl -fsS "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" -H "$AUTH")
+              for ROLE_NAME in $ROLES; do
+                echo "$MAPPINGS" | grep -q "\"name\":\"$ROLE_NAME\"" || { echo "required role $ROLE_NAME is missing on read-back" >&2; exit 1; }
+              done
               for FORBIDDEN in realm-admin impersonation manage-events manage-authorization; do
                 if echo "$MAPPINGS" | grep -q "\"name\":\"$FORBIDDEN\""; then
                   echo "forbidden role $FORBIDDEN remains assigned" >&2

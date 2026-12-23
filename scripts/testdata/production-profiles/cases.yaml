@@ -229,6 +229,12 @@
       "expect": "anti-affinity"
     },
     {
+      "name": "console-preferred-anti-affinity",
+      "chart": "console",
+      "fixture": "negative/console-preferred-anti-affinity.yaml",
+      "expect": "requiredDuringSchedulingIgnoredDuringExecution"
+    },
+    {
       "name": "console-insecure-issuer",
       "chart": "console",
       "fixture": "negative/console-insecure-issuer.yaml",

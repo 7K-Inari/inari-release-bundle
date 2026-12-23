@@ -123,10 +123,14 @@ spec:
               value: {{ .Values.cache.backend | quote }}
             {{- if eq .Values.cache.backend "redis" }}
             - name: INARI_REDIS_URL
+              {{- if .Values.redis.urlSecret.name }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.redis.urlSecret.name }}
                   key: {{ .Values.redis.urlSecret.key }}
+              {{- else }}
+              value: {{ include "inari-server.redisUrl" . | quote }}
+              {{- end }}
             {{- end }}
             - name: INARI_AGENT_INSTANCE_ID
               value: {{ printf "maintenance-%s" .Values.maintenance.runID | quote }}

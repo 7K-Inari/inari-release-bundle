@@ -85,7 +85,11 @@ Explicit keycloak.baseUrl always wins.
 {{- if .Values.keycloak.baseUrl -}}
 {{- .Values.keycloak.baseUrl -}}
 {{- else if .Values.keycloak.enabled -}}
+{{- if .Values.keycloak.tlsSecret -}}
+{{- "https://keycloak-service:8443" -}}
+{{- else -}}
 {{- "http://keycloak-service:8080" -}}
+{{- end -}}
 {{- else -}}
 {{- required "keycloak.external.baseUrl is required when keycloak.enabled=false" .Values.keycloak.external.baseUrl -}}
 {{- end -}}

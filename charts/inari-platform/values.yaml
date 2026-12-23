@@ -166,7 +166,7 @@ keycloak:
   # Confidential client used by inari-server to call the
   # Keycloak Admin REST API (client_credentials grant; no admin user/password
   # anywhere). Rendered into the realm import; a PostSync hook job grants
-  # its service account the realm-management realm-admin role. For external
+  # its service account only the reviewed reduced realm-management roles. For external
   # instances (keycloak.enabled=false) create the client and role mapping
   # yourself and point external.adminSecret at a secret with client-id /
   # client-secret keys.
