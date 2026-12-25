@@ -64,7 +64,7 @@ done
 for forbidden_role in realm-admin impersonation manage-events manage-authorization; do
   [[ " $roles " != *" $forbidden_role "* ]] || fail "forbidden Keycloak role $forbidden_role is assigned"
 done
-if ! grep -Fq 'if [ "$ROLE_NAME" != "create-realm" ]' "$TMP/platform-prod.yaml" || ! grep -Fq 'unexpected provisioner realm role' "$TMP/platform-prod.yaml"; then
+if ! grep -Fq 'select(.name != "create-realm")' "$TMP/platform-prod.yaml" || ! grep -Fq 'length == 1 and .[0].name == "create-realm"' "$TMP/platform-prod.yaml"; then
   fail 'provisioner does not revoke and verify default realm-role mappings'
 fi
 if ! grep -Fq 'manage-realm is retained only for the backup partial-export endpoint' "$TMP/platform-prod.yaml"; then
@@ -147,5 +147,7 @@ while IFS=$'\t' read -r name chart fixture expected; do
   fi
   echo "PASS negative: $name"
 done
+
+scripts/test-keycloak-client-setup.sh
 
 echo 'All development, production, GitOps and negative profile checks passed.'

@@ -32,7 +32,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: client-setup
-          image: curlimages/curl:8.10.1
+          image: alpine/k8s:1.35.10
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -71,7 +71,8 @@ spec:
           args:
             - |
               set -eu
-              json_id() { sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1; }
+              command -v jq >/dev/null 2>&1 || { echo "jq is required for structured Keycloak role mapping updates" >&2; exit 1; }
+              json_id() { jq -r '(if type == "array" then .[0].id else .id end) // empty' | head -1; }
 
               for i in $(seq 1 60); do
                 code=$(curl -s -o /dev/null -w '%{http_code}' "$KC_BASE/realms/inari" || true)
@@ -84,14 +85,14 @@ spec:
               TOKEN=$(curl -sS -X POST "$KC_BASE/realms/master/protocol/openid-connect/token" \
                 -H 'Content-Type: application/x-www-form-urlencoded' \
                 -d "grant_type=password&client_id=admin-cli&username=$KC_ADMIN_USER&password=$KC_ADMIN_PASSWORD" \
-                | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+                | jq -r '.access_token // empty')
               [ -n "$TOKEN" ] || { echo "could not obtain bootstrap admin token" >&2; exit 1; }
               AUTH="Authorization: Bearer $TOKEN"
 
               # Realm import is create-only. Update only loginTheme so upgrades
               # converge without enabling full realm sync or replacing the realm.
               REALM_JSON=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari" -H "$AUTH")
-              if printf '%s' "$REALM_JSON" | grep -Fq "\"loginTheme\":\"$KC_LOGIN_THEME\""; then
+              if printf '%s' "$REALM_JSON" | jq -e --arg theme "$KC_LOGIN_THEME" '.loginTheme == $theme' >/dev/null; then
                 echo "realm 'inari' login theme is already '$KC_LOGIN_THEME'"
               else
                 code=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X PUT \
@@ -99,7 +100,7 @@ spec:
                   -d "{\"realm\":\"inari\",\"loginTheme\":\"$KC_LOGIN_THEME\"}")
                 [ "$code" = "204" ] || { echo "login theme update failed (HTTP $code)" >&2; exit 1; }
                 REALM_JSON=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari" -H "$AUTH")
-                printf '%s' "$REALM_JSON" | grep -Fq "\"loginTheme\":\"$KC_LOGIN_THEME\"" \
+                printf '%s' "$REALM_JSON" | jq -e --arg theme "$KC_LOGIN_THEME" '.loginTheme == $theme' >/dev/null \
                   || { echo "login theme read-back did not return '$KC_LOGIN_THEME'" >&2; exit 1; }
                 echo "realm 'inari' login theme set to '$KC_LOGIN_THEME'"
               fi
@@ -114,18 +115,30 @@ spec:
               ROLES={{ join " " $roles | quote }}
               for ROLE_NAME in $ROLES; do
                 ROLE=$(curl -fsS "$KC_BASE/admin/realms/inari/clients/$RM_UUID/roles/$ROLE_NAME" -H "$AUTH")
-                echo "$ROLE" | grep -q "\"name\":\"$ROLE_NAME\"" || { echo "$ROLE_NAME role not found" >&2; exit 1; }
+                echo "$ROLE" | jq -e --arg name "$ROLE_NAME" '.name == $name' >/dev/null || { echo "$ROLE_NAME role not found" >&2; exit 1; }
                 code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
                   "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" \
                   -H "$AUTH" -H 'Content-Type: application/json' -d "[$ROLE]")
                 [ "$code" = "204" ] || { echo "$ROLE_NAME role assignment failed (HTTP $code)" >&2; exit 1; }
               done
               MAPPINGS=$(curl -fsS "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" -H "$AUTH")
+              # Revoke only legacy forbidden mappings, preserving every required
+              # and unrelated allowed role. Complete JSON objects (including any
+              # composite representation) are sent in one structured DELETE.
+              FORBIDDEN_MAPPINGS=$(printf '%s' "$MAPPINGS" | jq -c '[.[] | select(.name == "realm-admin" or .name == "impersonation" or .name == "manage-events" or .name == "manage-authorization")]')
+              if [ "$FORBIDDEN_MAPPINGS" != "[]" ]; then
+                code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+                  "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" \
+                  -H "$AUTH" -H 'Content-Type: application/json' -d "$FORBIDDEN_MAPPINGS")
+                [ "$code" = "204" ] || { echo "forbidden role revocation failed (HTTP $code)" >&2; exit 1; }
+              fi
+              MAPPINGS=$(curl -fsS "$KC_BASE/admin/realms/inari/users/$SA_USER/role-mappings/clients/$RM_UUID" -H "$AUTH")
               for ROLE_NAME in $ROLES; do
-                echo "$MAPPINGS" | grep -q "\"name\":\"$ROLE_NAME\"" || { echo "required role $ROLE_NAME is missing on read-back" >&2; exit 1; }
+                printf '%s' "$MAPPINGS" | jq -e --arg name "$ROLE_NAME" 'any(.[]; .name == $name)' >/dev/null \
+                  || { echo "required role $ROLE_NAME is missing on read-back" >&2; exit 1; }
               done
               for FORBIDDEN in realm-admin impersonation manage-events manage-authorization; do
-                if echo "$MAPPINGS" | grep -q "\"name\":\"$FORBIDDEN\""; then
+                if printf '%s' "$MAPPINGS" | jq -e --arg name "$FORBIDDEN" 'any(.[]; .name == $name)' >/dev/null; then
                   echo "forbidden role $FORBIDDEN remains assigned" >&2
                   exit 1
                 fi
@@ -157,36 +170,25 @@ spec:
               # create-realm is a REALM-level role of the master realm (not a
               # master-realm client role) — grant it as a realm role mapping.
               CREATE_REALM=$(curl -sS "$KC_BASE/admin/realms/master/roles/create-realm" -H "$AUTH")
-              echo "$CREATE_REALM" | grep -q '"name":"create-realm"' || { echo "create-realm role not found" >&2; exit 1; }
+              echo "$CREATE_REALM" | jq -e '.name == "create-realm"' >/dev/null || { echo "create-realm role not found" >&2; exit 1; }
               code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
                 "$KC_BASE/admin/realms/master/users/$PROV_SA_USER/role-mappings/realm" \
                 -H "$AUTH" -H 'Content-Type: application/json' -d "[$CREATE_REALM]")
               [ "$code" = "204" ] || { echo "create-realm assignment failed (HTTP $code)" >&2; exit 1; }
 
               # Keycloak's default realm roles are not required for provisioning.
-              # Revoke every other realm mapping and prove exactly create-realm remains.
+              # Revoke every other realm mapping in one structured DELETE. jq
+              # preserves composite role objects and nested JSON formatting.
               PROV_MAPPINGS=$(curl -fsS "$KC_BASE/admin/realms/master/users/$PROV_SA_USER/role-mappings/realm" -H "$AUTH")
-              while IFS= read -r MAPPING; do
-                ROLE_NAME=$(printf '%s' "$MAPPING" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')
-                [ -n "$ROLE_NAME" ] || continue
-                if [ "$ROLE_NAME" != "create-realm" ]; then
-                  code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
-                    "$KC_BASE/admin/realms/master/users/$PROV_SA_USER/role-mappings/realm" \
-                    -H "$AUTH" -H 'Content-Type: application/json' -d "$MAPPING")
-                  [ "$code" = "204" ] || { echo "revoke default realm role $ROLE_NAME failed (HTTP $code)" >&2; exit 1; }
-                fi
-              done <<EOF
-              $(printf '%s' "$PROV_MAPPINGS" | sed 's/},{/}\n{/g')
-              EOF
+              REVOKE_MAPPINGS=$(printf '%s' "$PROV_MAPPINGS" | jq -c '[.[] | select(.name != "create-realm")]')
+              if [ "$REVOKE_MAPPINGS" != "[]" ]; then
+                code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+                  "$KC_BASE/admin/realms/master/users/$PROV_SA_USER/role-mappings/realm" \
+                  -H "$AUTH" -H 'Content-Type: application/json' -d "$REVOKE_MAPPINGS")
+                [ "$code" = "204" ] || { echo "revoke default realm roles failed (HTTP $code)" >&2; exit 1; }
+              fi
               PROV_MAPPINGS=$(curl -fsS "$KC_BASE/admin/realms/master/users/$PROV_SA_USER/role-mappings/realm" -H "$AUTH")
-              while IFS= read -r MAPPING; do
-                ROLE_NAME=$(printf '%s' "$MAPPING" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')
-                if [ -n "$ROLE_NAME" ] && [ "$ROLE_NAME" != "create-realm" ]; then
-                  echo "unexpected provisioner realm role $ROLE_NAME remains" >&2
-                  exit 1
-                fi
-              done <<EOF
-              $(printf '%s' "$PROV_MAPPINGS" | sed 's/},{/}\n{/g')
-              EOF
+              printf '%s' "$PROV_MAPPINGS" | jq -e 'length == 1 and .[0].name == "create-realm"' >/dev/null \
+                || { echo "unexpected provisioner realm role remains" >&2; exit 1; }
               echo "service account of provisioner client '$PROV_CLIENT_ID' has exactly master create-realm"
 {{- end }}
