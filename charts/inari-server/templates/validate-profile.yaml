@@ -4,7 +4,8 @@
 {{- if or (not .Values.pdb.enabled) (lt (int .Values.pdb.minAvailable) 1) }}{{ fail "production PDB minAvailable must be at least 1" }}{{ end }}
 {{- if or (not .Values.podAntiAffinity.enabled) (ne .Values.podAntiAffinity.type "required") }}{{ fail "production required pod anti-affinity" }}{{ end }}
 {{- if or (not .Values.topologySpreadConstraints.enabled) (ne .Values.topologySpreadConstraints.whenUnsatisfiable "DoNotSchedule") }}{{ fail "production topology spread must use DoNotSchedule" }}{{ end }}
-{{- if ne (toString .Values.strategy.rollingUpdate.maxUnavailable) "0" }}{{ fail "production rolling update maxUnavailable must be 0" }}{{ end }}
+{{- if ne (toString .Values.strategy.rollingUpdate.maxUnavailable) "1" }}{{ fail "production two-node rolling update maxUnavailable must be 1" }}{{ end }}
+{{- if ne (toString .Values.strategy.rollingUpdate.maxSurge) "0" }}{{ fail "production required anti-affinity rolling update maxSurge must be 0" }}{{ end }}
 {{- if ne .Values.cache.backend "redis" }}{{ fail "production cache.backend must be redis" }}{{ end }}
 {{- if .Values.redis.enabled }}{{ fail "production standalone Redis subchart is forbidden" }}{{ end }}
 {{- if or (not .Values.redis.urlSecret.name) (not .Values.redis.urlSecret.key) }}{{ fail "production Redis urlSecret reference is required" }}{{ end }}

@@ -169,6 +169,12 @@
       "expect": "anti-affinity"
     },
     {
+      "name": "server-unsafe-rollout",
+      "chart": "server",
+      "fixture": "negative/server-unsafe-rollout.yaml",
+      "expect": "maxUnavailable must be 1"
+    },
+    {
       "name": "server-readiness-disabled",
       "chart": "server",
       "fixture": "negative/server-readiness-disabled.yaml",
@@ -233,6 +239,12 @@
       "chart": "console",
       "fixture": "negative/console-preferred-anti-affinity.yaml",
       "expect": "requiredDuringSchedulingIgnoredDuringExecution"
+    },
+    {
+      "name": "console-unsafe-rollout",
+      "chart": "console",
+      "fixture": "negative/console-unsafe-rollout.yaml",
+      "expect": "maxUnavailable must be 1"
     },
     {
       "name": "console-insecure-issuer",

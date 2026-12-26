@@ -77,6 +77,7 @@ pass 'platform production rendering and realm security'
 
 # Server HA, external Redis, worker/gateway configuration and kubeproxy scope.
 check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | .spec.replicas >= 2' 'server has at least two replicas'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | .spec.strategy.rollingUpdate.maxUnavailable == 1 and .spec.strategy.rollingUpdate.maxSurge == 0' 'server two-node rolling update avoids a surge deadlock'
 check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution | length > 0' 'server required anti-affinity'
 check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey == "kubernetes.io/hostname"' 'server required anti-affinity uses a direct PodAffinityTerm'
 check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0] | has("podAffinityTerm") | not' 'server required anti-affinity has no invalid podAffinityTerm wrapper'
@@ -95,6 +96,7 @@ pass 'server production rendering and kubeproxy exception'
 
 # Console HA and HTTPS.
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.replicas >= 2' 'console has at least two replicas'
+check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.strategy.rollingUpdate.maxUnavailable == 1 and .spec.strategy.rollingUpdate.maxSurge == 0' 'console two-node rolling update avoids a surge deadlock'
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution | length > 0' 'console required anti-affinity'
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey == "kubernetes.io/hostname"' 'console required anti-affinity uses a direct PodAffinityTerm'
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0] | has("podAffinityTerm") | not' 'console required anti-affinity has no invalid podAffinityTerm wrapper'
@@ -118,7 +120,8 @@ validate_openfga() { # merged values file
   [[ "$(yq -r '.datastore.engine == "postgres"' "$values")" == true ]] || { echo 'OpenFGA datastore must be postgres' >&2; return 1; }
   [[ -n "$(yq -r '.datastore.existingSecret // ""' "$values")" ]] || { echo 'OpenFGA existingSecret is required' >&2; return 1; }
   [[ -z "$(yq -r '.datastore.uri // ""' "$values")" ]] || { echo 'OpenFGA inline datastore URI is forbidden' >&2; return 1; }
-  [[ "$(yq -r '.deploymentStrategy.rollingUpdate.maxUnavailable | tostring' "$values")" == 0 ]] || { echo 'OpenFGA maxUnavailable must be 0' >&2; return 1; }
+  [[ "$(yq -r '.deploymentStrategy.rollingUpdate.maxUnavailable | tostring' "$values")" == 1 ]] || { echo 'OpenFGA maxUnavailable must be 1 for two-node rolling updates' >&2; return 1; }
+  [[ "$(yq -r '.deploymentStrategy.rollingUpdate.maxSurge | tostring' "$values")" == 0 ]] || { echo 'OpenFGA maxSurge must be 0 with required anti-affinity' >&2; return 1; }
   [[ "$(yq -r '.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution | length > 0' "$values")" == true ]] || { echo 'OpenFGA required anti-affinity is missing' >&2; return 1; }
   [[ "$(yq -r '.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey == "kubernetes.io/hostname"' "$values")" == true ]] || { echo 'OpenFGA required anti-affinity must use a direct PodAffinityTerm' >&2; return 1; }
   [[ "$(yq -r '.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0] | has("podAffinityTerm") | not' "$values")" == true ]] || { echo 'OpenFGA required anti-affinity has an invalid podAffinityTerm wrapper' >&2; return 1; }
@@ -127,6 +130,7 @@ validate_openfga() { # merged values file
 validate_openfga "$TMP/openfga-prod-values.yaml"
 helm template openfga openfga --repo https://openfga.github.io/helm-charts --version 0.3.19 -f "$TMP/openfga-prod-values.yaml" > "$TMP/openfga-prod.yaml"
 check_yq "$TMP/openfga-prod.yaml" 'select(.kind == "Deployment") | .spec.replicas == 2' 'OpenFGA renders two replicas'
+check_yq "$TMP/openfga-prod.yaml" 'select(.kind == "Deployment") | .spec.strategy.rollingUpdate.maxUnavailable == 1 and .spec.strategy.rollingUpdate.maxSurge == 0' 'OpenFGA two-node rolling update avoids a surge deadlock'
 check_yq "$TMP/openfga-prod.yaml" 'select(.kind == "Deployment") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey == "kubernetes.io/hostname"' 'OpenFGA renders a direct required PodAffinityTerm'
 check_yq "$TMP/openfga-prod.yaml" 'select(.kind == "PodDisruptionBudget") | .spec.minAvailable == 1' 'OpenFGA PDB renders through extraObjects'
 pass 'GitOps profiles and OpenFGA production rendering'

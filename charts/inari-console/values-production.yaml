@@ -1,5 +1,9 @@
 profile: production
 replicaCount: 2
+strategy:
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 0
 keycloakUrl: https://auth.example.org
 keycloakRealm: inari
 keycloakClientId: inari-ui
