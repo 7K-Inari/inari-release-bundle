@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0-rc.5](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.3.0-rc.4...inari-server-v0.3.0-rc.5) (2026-12-26)
+
+
+### Features
+
+* enforce production deployment profiles ([#255](https://github.com/7K-Inari/inari-release-bundle/issues/255)) ([ba6c206](https://github.com/7K-Inari/inari-release-bundle/commit/ba6c206e2f39ca02f6ef71a848e253933aa9d412))
+
+
+### Bug Fixes
+
+* **charts:** avoid two-node rollout surge deadlocks ([9637f5f](https://github.com/7K-Inari/inari-release-bundle/commit/9637f5fc66b55adcebd2573f695cbff2e672ac50))
+* **charts:** avoid two-node rollout surge deadlocks ([4778915](https://github.com/7K-Inari/inari-release-bundle/commit/47789151b47af6cb00da96604bb308b749b571e8))
+* **charts:** avoid two-node rollout surge deadlocks ([#263](https://github.com/7K-Inari/inari-release-bundle/issues/263)) ([9637f5f](https://github.com/7K-Inari/inari-release-bundle/commit/9637f5fc66b55adcebd2573f695cbff2e672ac50))
+* **charts:** render valid required pod anti-affinity ([af0378d](https://github.com/7K-Inari/inari-release-bundle/commit/af0378dc7bdbb2d3f71d26d3b940e04b8457c536))
+* **charts:** render valid required pod anti-affinity ([4504768](https://github.com/7K-Inari/inari-release-bundle/commit/450476830a7811553758b836595c115241f9c01f))
+* **charts:** render valid required pod anti-affinity ([#261](https://github.com/7K-Inari/inari-release-bundle/issues/261)) ([af0378d](https://github.com/7K-Inari/inari-release-bundle/commit/af0378dc7bdbb2d3f71d26d3b940e04b8457c536))
+* **inari-server:** refresh stable release v4.2.0 ([786a243](https://github.com/7K-Inari/inari-release-bundle/commit/786a24354c19ebba554e41b2b5b09331dda1d494))
+
 ## [0.3.0-rc.4](https://github.com/7K-Inari/inari-release-bundle/compare/inari-server-v0.3.0-rc.3...inari-server-v0.3.0-rc.4) (2026-12-16)
 
 
