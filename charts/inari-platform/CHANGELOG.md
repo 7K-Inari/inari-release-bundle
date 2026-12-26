@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.0-rc.5](https://github.com/7K-Inari/inari-release-bundle/compare/inari-platform-v0.6.0-rc.4...inari-platform-v0.6.0-rc.5) (2026-12-26)
+
+
+### Features
+
+* enforce production deployment profiles ([#255](https://github.com/7K-Inari/inari-release-bundle/issues/255)) ([ba6c206](https://github.com/7K-Inari/inari-release-bundle/commit/ba6c206e2f39ca02f6ef71a848e253933aa9d412))
+* **keycloak:** add Inari login theme ([#251](https://github.com/7K-Inari/inari-release-bundle/issues/251)) ([d469e35](https://github.com/7K-Inari/inari-release-bundle/commit/d469e350284764a7d6b013831c372d72e3398829))
+
+
+### Bug Fixes
+
+* **charts:** render valid required pod anti-affinity ([af0378d](https://github.com/7K-Inari/inari-release-bundle/commit/af0378dc7bdbb2d3f71d26d3b940e04b8457c536))
+* **charts:** render valid required pod anti-affinity ([4504768](https://github.com/7K-Inari/inari-release-bundle/commit/450476830a7811553758b836595c115241f9c01f))
+* **charts:** render valid required pod anti-affinity ([#261](https://github.com/7K-Inari/inari-release-bundle/issues/261)) ([af0378d](https://github.com/7K-Inari/inari-release-bundle/commit/af0378dc7bdbb2d3f71d26d3b940e04b8457c536))
+* **inari-agent:** refresh stable release v0.7.2 ([#257](https://github.com/7K-Inari/inari-release-bundle/issues/257)) ([741c5a8](https://github.com/7K-Inari/inari-release-bundle/commit/741c5a80cd79a374ce3ce15cae4a98a33a7e5632))
+* **keycloak:** match anti-affinity to operator labels ([bdfed38](https://github.com/7K-Inari/inari-release-bundle/commit/bdfed38875b0675c25f9c6ab2a29fce09031a0e8))
+* **keycloak:** match anti-affinity to operator labels ([59d76f6](https://github.com/7K-Inari/inari-release-bundle/commit/59d76f62c6d63d337417688bfd28e38f78b663f4))
+* **keycloak:** match anti-affinity to operator labels ([#262](https://github.com/7K-Inari/inari-release-bundle/issues/262)) ([bdfed38](https://github.com/7K-Inari/inari-release-bundle/commit/bdfed38875b0675c25f9c6ab2a29fce09031a0e8))
+* **keycloak:** revoke legacy client roles ([#258](https://github.com/7K-Inari/inari-release-bundle/issues/258)) ([2f67ebb](https://github.com/7K-Inari/inari-release-bundle/commit/2f67ebbc637d96d14e5590dd9c7ba5d4e8120129))
+
 ## [0.6.0-rc.4](https://github.com/7K-Inari/inari-release-bundle/compare/inari-platform-v0.6.0-rc.3...inari-platform-v0.6.0-rc.4) (2026-12-16)
 
 
