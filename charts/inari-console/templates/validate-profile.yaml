@@ -3,6 +3,8 @@
 {{- $podAntiAffinity := $affinity.podAntiAffinity | default dict -}}
 {{- if lt (int .Values.replicaCount) 2 }}{{ fail "production console replicaCount must be at least 2" }}{{ end }}
 {{- if or (not .Values.pdb.enabled) (lt (int .Values.pdb.minAvailable) 1) }}{{ fail "production console PDB is required" }}{{ end }}
+{{- if ne (toString .Values.strategy.rollingUpdate.maxUnavailable) "1" }}{{ fail "production two-node console rolling update maxUnavailable must be 1" }}{{ end }}
+{{- if ne (toString .Values.strategy.rollingUpdate.maxSurge) "0" }}{{ fail "production required console anti-affinity rolling update maxSurge must be 0" }}{{ end }}
 {{- if eq (len ($podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution | default (list))) 0 }}{{ fail "production console anti-affinity must use requiredDuringSchedulingIgnoredDuringExecution" }}{{ end }}
 {{- if eq (len .Values.topologySpreadConstraints) 0 }}{{ fail "production console topology spread is required" }}{{ end }}
 {{- if not (hasPrefix "https://" .Values.keycloakUrl) }}{{ fail "production console Keycloak URL must use https" }}{{ end }}
