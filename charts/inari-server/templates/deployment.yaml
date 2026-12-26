@@ -32,11 +32,10 @@ spec:
         podAntiAffinity:
           {{- if eq .Values.podAntiAffinity.type "required" }}
           requiredDuringSchedulingIgnoredDuringExecution:
-            - podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    {{- include "inari-server.selectorLabels" . | nindent 18 }}
-                topologyKey: {{ .Values.podAntiAffinity.topologyKey }}
+            - labelSelector:
+                matchLabels:
+                  {{- include "inari-server.selectorLabels" . | nindent 18 }}
+              topologyKey: {{ .Values.podAntiAffinity.topologyKey }}
           {{- else }}
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100

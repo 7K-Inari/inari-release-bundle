@@ -59,12 +59,11 @@ spec:
         affinity:
           podAntiAffinity:
             requiredDuringSchedulingIgnoredDuringExecution:
-              - podAffinityTerm:
-                  labelSelector:
-                    matchLabels:
-                      app.kubernetes.io/name: keycloak
-                      app.kubernetes.io/instance: keycloak
-                  topologyKey: {{ .Values.keycloak.antiAffinity.topologyKey }}
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: keycloak
+                    app.kubernetes.io/instance: keycloak
+                topologyKey: {{ .Values.keycloak.antiAffinity.topologyKey }}
         {{- end }}
         {{- if .Values.keycloak.theme.enabled }}
         containers:
