@@ -5,7 +5,7 @@ description: >-
   served by nginx with runtime config.js
 type: application
 version: 0.6.0-rc.6 # x-release-please-version
-appVersion: 2.2.2
+appVersion: 2.3.0
 maintainers:
   - name: 7K-Inari
     url: https://github.com/7K-Inari
