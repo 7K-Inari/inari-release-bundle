@@ -29,6 +29,13 @@ check_yq() { # file expression description
   fi
 }
 
+fail_if_yq_match() { # file expression description
+  local file="$1" expression="$2" description="$3"
+  if yq -r "$expression" "$file" | grep -q '.'; then
+    fail "$description (expression: $expression; file: $file)"
+  fi
+}
+
 # Resolve only the server chart's remaining Redis/Flipt dependencies.
 helm repo add bitnami https://charts.bitnami.com/bitnami >/dev/null
 helm repo add flipt https://flipt-io.github.io/helm-charts >/dev/null
@@ -94,6 +101,44 @@ check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | .spec.grou
 if grep -Eq 'INARI_NATS|nats:' "$TMP/server-prod.yaml"; then fail 'server production output contains NATS wiring'; fi
 pass 'server production rendering and kubeproxy exception'
 
+# Phase 1 private server metrics exposure and opt-in integrations.
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Service" and .metadata.name == "inari-server-metrics") | .spec.type == "ClusterIP" and .spec.ports[0].name == "metrics" and .spec.ports[0].port == 9090 and .spec.ports[0].targetPort == "metrics"' 'default server metrics Service is ClusterIP-only on named port 9090'
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].ports[] | select(.name == "metrics" and .containerPort == 9090)] | length == 1' 'server container exposes the named metrics port'
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_METRICS_ADDR" and .value == ":9090")] | length == 1' 'server metrics listener defaults to :9090'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_DEPLOYMENT_ENVIRONMENT" and .value == "production")] | length == 1' 'production OTel environment is explicit'
+fail_if_yq_match "$TMP/server-dev.yaml" 'select(.kind == "ServiceMonitor" or .kind == "NetworkPolicy" or .kind == "PrometheusRule") | .kind' 'development monitoring integrations must remain disabled'
+fail_if_yq_match "$TMP/server-dev.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server").spec.template.spec.containers[0].env[] | select(.name == "OTEL_EXPORTER_OTLP_ENDPOINT") | .name' 'OTLP must be disabled without an endpoint'
+for rendered in "$TMP/server-dev.yaml" "$TMP/server-prod.yaml"; do
+  fail_if_yq_match "$rendered" 'select(.kind == "HTTPRoute").spec.rules[].backendRefs[] | select(.port == 9090 or .name == "inari-server-metrics") | .name' 'catch-all public HTTPRoutes must never reference the metrics listener'
+done
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[].rules[] | select(.alert == "InariAPIAvailabilityLow" or .alert == "InariAPIReadLatencyHigh" or .alert == "InariAgentRegistrationAvailabilityLow" or .alert == "InariAgentStreamAvailabilityLow")] | length == 4' 'API and registration/stream SLIs render as separate technical alerts'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[].rules[] | select(.alert == "InariAPIAvailabilityLow") | .expr as $expr | select(($expr | contains("http_server_request_duration_seconds_count")) and ($expr | contains("success|quality|error")) and ($expr | contains("service_name=\"inari-server\"")) and ($expr | contains("* 300 >= 30")) and ($expr | contains("http_request_method") | not))] | length == 1' 'API availability uses histogram counts, 30-event gates, and no method exclusion'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[].rules[] | select(.alert == "InariAPIReadLatencyHigh") | .expr as $expr | select(($expr | contains("histogram_quantile(0.95")) and ($expr | contains("_bucket")) and ($expr | contains("by (le)")) and ($expr | contains("* 300 >= 30")))] | length == 1' 'API latency aggregates histogram buckets before quantiles'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[].rules[] | select(.alert == "InariAgentRegistrationAvailabilityLow" or .alert == "InariAgentStreamAvailabilityLow") | .expr as $expr | select(($expr | contains("success|error")) and ($expr | contains("service_name=\"inari-server\"")) and ($expr | contains("* 300 >= 30")))] | length == 2' 'registration and stream SLIs are service-aware and independently gated'
+if grep -Eq 'inari_db_pool_acquire_count|inari_db_pool_empty_acquires[^_]|inari_db_pool_canceled_acquires[^_]' "$TMP/server-prod.yaml"; then fail 'server rules contain an old DB-pool metric name'; fi
+
+yq '.service.type = "LoadBalancer"' charts/inari-server/values-production.yaml > "$TMP/server-lb-values.yaml"
+render inari-server charts/inari-server "$TMP/server-lb-values.yaml" "$TMP/server-lb.yaml"
+check_yq "$TMP/server-lb.yaml" 'select(.kind == "Service" and .metadata.name == "inari-server-metrics") | .spec.type == "ClusterIP"' 'application LoadBalancer cannot expose the separate metrics Service'
+fail_if_yq_match "$TMP/server-lb.yaml" 'select(.kind == "HTTPRoute").spec.rules[].backendRefs[] | select(.port == 9090 or .name == "inari-server-metrics") | .name' 'LoadBalancer and catch-all routes must preserve metrics isolation'
+
+yq '.monitoring.serviceMonitor.enabled = true | .monitoring.networkPolicy.enabled = true | .monitoring.networkPolicy.namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "monitoring" | .monitoring.networkPolicy.podSelector.matchLabels."app.kubernetes.io/name" = "prometheus" | .monitoring.otlp.endpoint = "http://otel-example:4318"' charts/inari-server/values-dev.yaml > "$TMP/server-metrics-opt-in-values.yaml"
+render inari-server charts/inari-server "$TMP/server-metrics-opt-in-values.yaml" "$TMP/server-metrics-opt-in.yaml"
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "ServiceMonitor") | .spec.selector.matchLabels."app.kubernetes.io/component" == "metrics" and .spec.endpoints[0].port == "metrics" and .spec.endpoints[0].path == "/metrics"' 'opt-in ServiceMonitor scrapes only the metrics Service'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "NetworkPolicy") | .spec.podSelector.matchLabels."app.kubernetes.io/name" == "inari-server" and (.spec.policyTypes | length == 1) and .spec.policyTypes[0] == "Ingress" and (.spec.ingress | length == 2) and (.spec | has("egress") | not)' 'metrics NetworkPolicy preserves application ingress and has no egress isolation'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "NetworkPolicy") | .spec.ingress[1].from[0].namespaceSelector.matchLabels."kubernetes.io/metadata.name" == "monitoring" and .spec.ingress[1].from[0].podSelector.matchLabels."app.kubernetes.io/name" == "prometheus" and .spec.ingress[1].ports[0].port == 9090' 'only the configured monitoring consumer can reach metrics ingress'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].env[] | select(.name == "OTEL_EXPORTER_OTLP_ENDPOINT" and .value == "http://otel-example:4318")] | length == 1' 'optional OTLP endpoint renders without provisioning a backend'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "NetworkPolicy") | .spec.ingress[0].ports[0].port == "http" and (.spec.ingress[0] | has("from") | not)' 'application ingress remains unrestricted by the opt-in metrics policy'
+fail_if_yq_match "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "OpenTelemetryCollector" or .kind == "Prometheus" or .kind == "Grafana" or .kind == "Alertmanager") | .kind' 'chart must not install a monitoring backend'
+if helm template inari-server charts/inari-server -f charts/inari-server/values-dev.yaml --set monitoring.networkPolicy.enabled=true > "$TMP/server-metrics-invalid.out" 2> "$TMP/server-metrics-invalid.err"; then
+  fail 'metrics NetworkPolicy with empty consumer selectors unexpectedly rendered'
+fi
+if ! grep -qi 'namespaceSelector and podSelector' "$TMP/server-metrics-invalid.err"; then
+  cat "$TMP/server-metrics-invalid.err" >&2
+  fail 'metrics NetworkPolicy rejected for an unrelated reason'
+fi
+pass 'server private metrics and optional monitoring integrations'
+
 # Console HA and HTTPS.
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.replicas >= 2' 'console has at least two replicas'
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.strategy.rollingUpdate.maxUnavailable == 1 and .spec.strategy.rollingUpdate.maxSurge == 0' 'console two-node rolling update avoids a surge deadlock'
@@ -113,6 +158,7 @@ yq 'select(.metadata.name == "openfga") | .spec.source.helm.valuesObject' "$TMP/
 yq 'select(.metadata.name == "inari-server") | .spec.source.helm.valuesObject' "$TMP/gitops-prod.yaml" > "$TMP/server-gitops-prod-values.yaml"
 render inari-server charts/inari-server "$TMP/server-gitops-prod-values.yaml" "$TMP/server-gitops-prod.yaml"
 check_yq "$TMP/server-gitops-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_CREDENTIAL_KEK") | .valueFrom.secretKeyRef.name == "inari-credentials"] | length == 1' 'GitOps production server renders its credential KEK'
+check_yq "$TMP/server-gitops-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_DEPLOYMENT_ENVIRONMENT" and .value == "production")] | length == 1' 'GitOps production profile supplies the production OTel environment'
 
 validate_openfga() { # merged values file
   local values="$1"

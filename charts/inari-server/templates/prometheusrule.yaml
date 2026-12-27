@@ -38,4 +38,62 @@ spec:
           for: 5m
           labels: {severity: warning}
           annotations: {summary: "Inari database pool is near saturation"}
+    - name: inari-server-phase1-slis
+      rules:
+        - alert: InariAPIAvailabilityLow
+          expr: |
+            (
+              sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_route!~"/healthz|/readyz|/metrics",result="success"}[5m])) / sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_route!~"/healthz|/readyz|/metrics",result=~"success|quality|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_route!~"/healthz|/readyz|/metrics",result=~"success|quality|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: rest-api-availability
+            query_id: query-api-availability
+            summary: "API real-request availability is below 99.9 percent with sufficient samples"
+            state_semantics: "Inactive below 30 valid events means insufficient_data, not healthy; absent collection is unknown"
+        - alert: InariAPIReadLatencyHigh
+          expr: |
+            (
+              histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name="inari-server",http_request_method="GET",http_route=~"/api/v1/.*"}[5m])) by (le))
+            ) > 0.5
+            and
+            sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_request_method="GET",http_route=~"/api/v1/.*",result=~"success|quality|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: warning, technical_state: degraded}
+          annotations:
+            slo_id: api-read-latency-load-gate
+            query_id: query-api-read-p95
+            summary: "API read p95 exceeds the existing 500ms load gate with sufficient samples"
+            state_semantics: "Technical SLI only; no rolling-SLO or production-readiness verdict"
+        - alert: InariAgentRegistrationAvailabilityLow
+          expr: |
+            (
+              sum(rate(inari_agent_registration_events_total{service_name="inari-server",result="success"}[5m])) / sum(rate(inari_agent_registration_events_total{service_name="inari-server",result=~"success|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(inari_agent_registration_events_total{service_name="inari-server",result=~"success|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: agent-control-availability
+            query_id: query-agent-registration-availability
+            summary: "Server-observed agent registration availability is below 99.9 percent"
+            state_semantics: "Independent component SLI; insufficient_data below 30 events and unknown when collection is absent"
+        - alert: InariAgentStreamAvailabilityLow
+          expr: |
+            (
+              sum(rate(inari_agent_stream_establish_events_total{service_name="inari-server",result="success"}[5m])) / sum(rate(inari_agent_stream_establish_events_total{service_name="inari-server",result=~"success|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(inari_agent_stream_establish_events_total{service_name="inari-server",result=~"success|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: agent-control-availability
+            query_id: query-agent-stream-availability
+            summary: "Server-observed agent stream establishment availability is below 99.9 percent"
+            state_semantics: "Independent component SLI; insufficient_data below 30 events and unknown when collection is absent"
 {{- end }}

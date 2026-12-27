@@ -67,6 +67,8 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
+            - name: metrics
+              containerPort: {{ .Values.monitoring.metrics.port }}
           {{- if .Values.probes.startup.enabled }}
           startupProbe:
             httpGet:
@@ -102,6 +104,14 @@ spec:
                   key: {{ .Values.database.secret.uriKey }}
             - name: INARI_DEPLOYMENT_PROFILE
               value: {{ .Values.profile | quote }}
+            - name: INARI_DEPLOYMENT_ENVIRONMENT
+              value: {{ .Values.deploymentEnvironment | default .Values.profile | quote }}
+            - name: INARI_METRICS_ADDR
+              value: {{ printf ":%v" .Values.monitoring.metrics.port | quote }}
+            {{- if .Values.monitoring.otlp.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.monitoring.otlp.endpoint | quote }}
+            {{- end }}
             - name: INARI_DATABASE_SSL_MODE
               value: {{ .Values.database.sslMode | quote }}
             - name: INARI_DB_POOL_MAX_CONNS

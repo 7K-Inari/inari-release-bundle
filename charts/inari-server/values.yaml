@@ -1,6 +1,8 @@
 # Default values for inari-server.
 # development preserves local usability; production enables strict validation.
 profile: development
+# OTel deployment.environment.name resource identity. Empty follows profile.
+deploymentEnvironment: ""
 
 # Keep at 1 for dev/e2e. Scaling to >= 2 automatically enables the PDB and
 # pod anti-affinity below.
@@ -282,6 +284,26 @@ maintenance:
     batch: 500
 
 monitoring:
+  metrics:
+    # Dedicated private listener, container port, and ClusterIP-only Service.
+    port: 9090
+  otlp:
+    # Optional deployer-owned OTLP/HTTP destination. Empty disables export;
+    # standard OTEL_EXPORTER_OTLP_* headers/TLS settings may use extraEnv.
+    endpoint: ""
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+    scrapeTimeout: 10s
+    labels: {}
+  networkPolicy:
+    enabled: false
+    # Both selectors are required when enabled. Example namespace label:
+    # kubernetes.io/metadata.name=monitoring and pod app=prometheus.
+    namespaceSelector:
+      matchLabels: {}
+    podSelector:
+      matchLabels: {}
   prometheusRule:
     enabled: false
     labels: {}

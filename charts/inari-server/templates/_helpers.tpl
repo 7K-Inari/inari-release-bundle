@@ -83,6 +83,23 @@ flagsProvider.url (BYO/external), else the flipt subchart's HTTP service
 {{- end }}
 {{- end }}
 
+{{- define "inari-server.metricsName" -}}
+{{- printf "%s-metrics" (include "inari-server.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "inari-server.metricsSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "inari-server.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: metrics
+{{- end }}
+
+{{- define "inari-server.metricsLabels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{ include "inari-server.metricsSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
 {{/*
 kubeproxy (kubectl gateway data plane, ADR-0014 in inari-server): resource
 name and selector labels. Sessions are pinned to one replica.
