@@ -16,15 +16,15 @@ spec:
           labels: {severity: warning}
           annotations: {summary: "Inari has an undelivered event older than 30 seconds"}
         - alert: InariOutboxDeadLettersPresent
-          expr: increase(inari_outbox_delivery_outcomes_total{outcome="dead_letter"}[5m]) > 0
+          expr: increase(inari_outbox_delivery_outcomes_total{service_name="inari-server",outcome="dead_letter"}[5m]) > 0
           labels: {severity: critical}
           annotations: {summary: "Inari recorded an outbox dead letter"}
         - alert: InariOutboxReplayFailed
-          expr: increase(inari_outbox_replay_events_total{result="failed"}[5m]) > 0
+          expr: increase(inari_outbox_replay_events_total{service_name="inari-server",result="failed"}[5m]) > 0
           labels: {severity: critical}
           annotations: {summary: "Inari outbox replay failed"}
         - alert: InariAgentSessionRenewalFailing
-          expr: increase(inari_agent_session_renewal_operations_total{result="error"}[5m]) > 0
+          expr: increase(inari_agent_session_renewal_operations_total{service_name="inari-server",result="error"}[5m]) > 0
           for: 5m
           labels: {severity: critical}
           annotations: {summary: "Agent session renewal is failing"}
@@ -34,7 +34,7 @@ spec:
           labels: {severity: critical}
           annotations: {summary: "Authorization reconciliation has not succeeded recently"}
         - alert: InariDatabasePoolNearSaturation
-          expr: inari_db_pool_acquired_connections / inari_db_pool_max_connections > 0.85
+          expr: inari_db_pool_acquired_connections{service_name="inari-server"} / inari_db_pool_max_connections{service_name="inari-server"} > 0.85
           for: 5m
           labels: {severity: warning}
           annotations: {summary: "Inari database pool is near saturation"}
