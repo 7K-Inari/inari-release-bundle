@@ -121,6 +121,23 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: inari-kubeproxy
 {{- end }}
 
+{{- define "inari-server.kubeproxyMetricsName" -}}
+{{- printf "%s-metrics" (include "inari-server.kubeproxyName" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "inari-server.kubeproxyMetricsSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "inari-server.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: kubeproxy-metrics
+{{- end }}
+
+{{- define "inari-server.kubeproxyMetricsLabels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{ include "inari-server.kubeproxyMetricsSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
 {{/* Convert whole ms/s/m/h values for profile validation. */}}
 {{- define "inari-server.durationMilliseconds" -}}
 {{- $value := toString . -}}

@@ -43,6 +43,8 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.kubeproxy.service.port }}
+            - name: metrics
+              containerPort: {{ .Values.monitoring.metrics.port }}
           {{- if .Values.kubeproxy.probes.startup.enabled }}
           startupProbe:
             httpGet:
@@ -71,6 +73,18 @@ spec:
             failureThreshold: {{ .Values.kubeproxy.probes.liveness.failureThreshold }}
           {{- end }}
           env:
+            - name: INARI_DEPLOYMENT_ENVIRONMENT
+              value: {{ .Values.deploymentEnvironment | default .Values.profile | quote }}
+            - name: INARI_METRICS_ADDR
+              value: {{ printf ":%v" .Values.monitoring.metrics.port | quote }}
+            - name: INARI_AGENT_INSTANCE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            {{- if .Values.monitoring.otlp.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.monitoring.otlp.endpoint | quote }}
+            {{- end }}
             - name: INARI_DATABASE_URL
               valueFrom:
                 secretKeyRef:

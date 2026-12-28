@@ -1,0 +1,18 @@
+{{- if .Values.kubeproxy.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "inari-server.kubeproxyMetricsName" . }}
+  labels:
+    {{- include "inari-server.kubeproxyMetricsLabels" . | nindent 4 }}
+spec:
+  # Always private: never inherit the application Service's NodePort/LoadBalancer type.
+  type: ClusterIP
+  selector:
+    {{- include "inari-server.kubeproxySelectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      protocol: TCP
+      port: {{ .Values.monitoring.metrics.port }}
+      targetPort: metrics
+{{- end }}

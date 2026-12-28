@@ -98,6 +98,7 @@ outbox:
     batch: 500
     maxBatches: 4
 
+# Server and kubeproxy inherit these private listener and integration choices.
 monitoring:
   metrics:
     port: 9090

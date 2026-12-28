@@ -272,17 +272,18 @@
         "metrics": {
           "type": "object",
           "properties": {
-            "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Private metrics listener and ClusterIP Service port shared by server and kubeproxy." }
           }
         },
         "otlp": {
           "type": "object",
           "properties": {
-            "endpoint": { "type": "string" }
+            "endpoint": { "type": "string", "description": "Optional deployer-owned OTLP/HTTP endpoint for server and kubeproxy; empty disables export." }
           }
         },
         "serviceMonitor": {
           "type": "object",
+          "description": "Optional scrape integrations for the private server and kubeproxy metrics Services.",
           "properties": {
             "enabled": { "type": "boolean" },
             "interval": { "type": "string", "minLength": 1 },
@@ -292,6 +293,7 @@
         },
         "networkPolicy": {
           "type": "object",
+          "description": "Optional ingress-only scrape policies that preserve application and tunnel traffic.",
           "properties": {
             "enabled": { "type": "boolean" },
             "namespaceSelector": { "type": "object" },
@@ -300,6 +302,7 @@
         },
         "prometheusRule": {
           "type": "object",
+          "description": "Optional server SLI alerts and measurement-only kubeproxy recording rules; no backend is installed.",
           "properties": {
             "enabled": { "type": "boolean" },
             "labels": { "type": "object" }
