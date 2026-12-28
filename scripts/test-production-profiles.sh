@@ -125,10 +125,18 @@ check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.gro
 check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[].rules[] | select(.alert == "InariOutboxDeadLettersPresent" or .alert == "InariOutboxReplayFailed" or .alert == "InariAgentSessionRenewalFailing" or .alert == "InariDatabasePoolNearSaturation") | .expr as $expr | select($expr | contains("service_name=\"inari-server\""))] | length == 4' 'existing outbox, renewal, and DB-pool alerts remain server-scoped'
 if grep -Eq 'inari_db_pool_acquire_count|inari_db_pool_empty_acquires[^_]|inari_db_pool_canceled_acquires[^_]' "$TMP/server-prod.yaml"; then fail 'server rules contain an old DB-pool metric name'; fi
 
-yq '.service.type = "LoadBalancer"' charts/inari-server/values-production.yaml > "$TMP/server-lb-values.yaml"
+yq '.service.type = "LoadBalancer" | .kubeproxy.service.type = "LoadBalancer"' charts/inari-server/values-production.yaml > "$TMP/server-lb-values.yaml"
 render inari-server charts/inari-server "$TMP/server-lb-values.yaml" "$TMP/server-lb.yaml"
 check_yq "$TMP/server-lb.yaml" 'select(.kind == "Service" and .metadata.name == "inari-server-metrics") | .spec.type == "ClusterIP"' 'application LoadBalancer cannot expose the separate metrics Service'
 fail_if_yq_match "$TMP/server-lb.yaml" 'select(.kind == "HTTPRoute").spec.rules[].backendRefs[] | select(.port == 9090 or .name == "inari-server-metrics") | .name' 'LoadBalancer and catch-all routes must preserve metrics isolation'
+
+# A maximum-length Helm release name must not truncate the metrics Service to
+# the existing kubeproxy application Service name.
+long_release="inari-server-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+render "$long_release" charts/inari-server charts/inari-server/values-dev.yaml "$TMP/server-long-name.yaml"
+if [[ "$(yq eval-all -r '[select(.kind == "Service") | .metadata.name] | length == (unique | length)' "$TMP/server-long-name.yaml")" != true ]]; then
+  fail 'long release name creates duplicate Service names'
+fi
 
 yq '.monitoring.serviceMonitor.enabled = true | .monitoring.networkPolicy.enabled = true | .monitoring.networkPolicy.namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "monitoring" | .monitoring.networkPolicy.podSelector.matchLabels."app.kubernetes.io/name" = "prometheus" | .monitoring.otlp.endpoint = "http://otel-example:4318"' charts/inari-server/values-dev.yaml > "$TMP/server-metrics-opt-in-values.yaml"
 render inari-server charts/inari-server "$TMP/server-metrics-opt-in-values.yaml" "$TMP/server-metrics-opt-in.yaml"
@@ -146,6 +154,41 @@ if ! grep -qi 'namespaceSelector and podSelector' "$TMP/server-metrics-invalid.e
   fail 'metrics NetworkPolicy rejected for an unrelated reason'
 fi
 pass 'server private metrics and optional monitoring integrations'
+
+# Phase 2 kubeproxy private metrics and measurement-only integrations.
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Service" and .metadata.name == "inari-server-kubeproxy-metrics") | .spec.type == "ClusterIP" and .spec.ports[0].name == "metrics" and .spec.ports[0].port == 9090 and .spec.ports[0].targetPort == "metrics"' 'default kubeproxy metrics Service is ClusterIP-only on named port 9090'
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server-kubeproxy") | [.spec.template.spec.containers[0].ports[] | select(.name == "metrics" and .containerPort == 9090)] | length == 1' 'kubeproxy container exposes the named metrics port'
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server-kubeproxy") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_METRICS_ADDR" and .value == ":9090")] | length == 1' 'kubeproxy metrics listener defaults to :9090'
+check_yq "$TMP/server-dev.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server-kubeproxy") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_DEPLOYMENT_ENVIRONMENT" and .value == "development")] | length == 1' 'kubeproxy deployment environment is explicit'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server-kubeproxy") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_DEPLOYMENT_ENVIRONMENT" and .value == "production")] | length == 1' 'production kubeproxy OTel environment is explicit'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server-kubeproxy") | [.spec.template.spec.containers[0].env[] | select(.name == "INARI_AGENT_INSTANCE_ID" and .valueFrom.fieldRef.fieldPath == "metadata.uid")] | length == 1' 'kubeproxy deployment instance uses pod UID'
+for rendered in "$TMP/server-dev.yaml" "$TMP/server-prod.yaml" "$TMP/server-lb.yaml"; do
+  check_yq "$rendered" 'select(.kind == "Service" and .metadata.name == "inari-server-kubeproxy-metrics") | .spec.type == "ClusterIP"' 'application LoadBalancer cannot expose kubeproxy metrics Service'
+  check_yq "$rendered" 'select(.kind == "Service" and .metadata.name == "inari-server-kubeproxy") | (.spec.ports | length) == 1 and .spec.ports[0].name == "http" and .spec.ports[0].port == 8090' 'kubeproxy application Service exposes only the existing application port'
+  fail_if_yq_match "$rendered" 'select(.kind == "HTTPRoute").spec.rules[].backendRefs[] | select(.port == 9090 or .name == "inari-server-kubeproxy-metrics") | .name' 'public HTTPRoutes must never reference kubeproxy metrics'
+  fail_if_yq_match "$rendered" 'select(.kind == "HTTPRoute").spec.rules[].matches[]?.path.value | select(. == "/metrics")' 'public HTTPRoutes must not declare a metrics path'
+done
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "ServiceMonitor" and .metadata.name == "inari-server-kubeproxy-metrics") | .spec.selector.matchLabels."app.kubernetes.io/component" == "kubeproxy-metrics" and .spec.endpoints[0].port == "metrics" and .spec.endpoints[0].path == "/metrics"' 'opt-in kubeproxy ServiceMonitor scrapes only its private metrics Service'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "NetworkPolicy" and .metadata.name == "inari-server-kubeproxy-metrics") | .spec.podSelector.matchLabels."app.kubernetes.io/component" == "inari-kubeproxy" and (.spec.policyTypes | length == 1) and .spec.policyTypes[0] == "Ingress" and (.spec | has("egress") | not)' 'kubeproxy metrics NetworkPolicy is ingress-only and selects only kubeproxy pods'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "NetworkPolicy" and .metadata.name == "inari-server-kubeproxy-metrics") | .spec.ingress[0].ports[0].port == "http" and (.spec.ingress[0] | has("from") | not)' 'kubeproxy application and tunnel ingress remains unrestricted'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "NetworkPolicy" and .metadata.name == "inari-server-kubeproxy-metrics") | .spec.ingress[1].from[0].namespaceSelector.matchLabels."kubernetes.io/metadata.name" == "monitoring" and .spec.ingress[1].from[0].podSelector.matchLabels."app.kubernetes.io/name" == "prometheus" and .spec.ingress[1].ports[0].port == 9090' 'only the configured monitoring consumer can scrape kubeproxy metrics'
+check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "Deployment" and .metadata.name == "inari-server-kubeproxy") | [.spec.template.spec.containers[0].env[] | select(.name == "OTEL_EXPORTER_OTLP_ENDPOINT" and .value == "http://otel-example:4318")] | length == 1' 'optional kubeproxy OTLP endpoint renders without provisioning a backend'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[] | select(.name == "inari-kubeproxy-measurement") | .rules[]] | length == 3' 'kubeproxy renders exactly three measurement-only recording rules'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[] | select(.name == "inari-kubeproxy-measurement") | .rules[] | select(has("alert"))] | length == 0' 'kubeproxy measurement group contains no availability alerts'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[] | select(.name == "inari-kubeproxy-measurement") | .rules[] | select(.labels.evaluation == "measurement_only" and .labels.slo_id == "kubectl-relay-measurement")] | length == 3' 'kubeproxy recording rules retain measurement-only scope'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[] | select(.name == "inari-kubeproxy-measurement") | .rules[] | select(.labels.query_id == "query-kubeproxy-open-p95") | .expr as $expr | select(($expr | contains("histogram_quantile(0.95")) and ($expr | contains("_bucket")) and ($expr | contains("by (le)")))] | length == 1' 'kubeproxy open p95 aggregates histogram buckets'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[] | select(.name == "inari-kubeproxy-measurement") | .rules[] | select(.labels.query_id == "query-kubeproxy-active") | .expr as $expr | select($expr == "max(inari_kubeproxy_connections_active{service_name=\"inari-kubeproxy\"})")] | length == 1' 'kubeproxy active connections use max current state'
+check_yq "$TMP/server-prod.yaml" 'select(.kind == "PrometheusRule") | [.spec.groups[] | select(.name == "inari-kubeproxy-measurement") | .rules[] | select(.labels.query_id == "query-kubeproxy-heartbeat-rate") | .expr as $expr | select($expr == "sum(rate(inari_kubeproxy_tunnel_heartbeat_failures_total{service_name=\"inari-kubeproxy\"}[5m]))")] | length == 1' 'kubeproxy heartbeat failures use a bounded rate query'
+if yq -r 'select(.kind == "PrometheusRule").spec.groups[] | select(.name == "inari-kubeproxy-measurement")' "$TMP/server-prod.yaml" | grep -Eq '0\.999|99\.9|availability'; then
+  fail 'kubeproxy rules contain a numeric availability SLO'
+fi
+
+yq '.kubeproxy.enabled = false' charts/inari-server/values-dev.yaml > "$TMP/server-no-kubeproxy-values.yaml"
+render inari-server charts/inari-server "$TMP/server-no-kubeproxy-values.yaml" "$TMP/server-no-kubeproxy.yaml"
+fail_if_yq_match "$TMP/server-no-kubeproxy.yaml" 'select(.metadata.name == "inari-server-kubeproxy-metrics") | .kind' 'disabled kubeproxy must not render metrics integrations'
+check_yq "$TMP/server-no-kubeproxy.yaml" 'select(.kind == "Service" and .metadata.name == "inari-server-metrics") | .spec.type == "ClusterIP"' 'disabled kubeproxy preserves the merged server metrics Service'
+fail_if_yq_match "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "OpenTelemetryCollector" or .kind == "Prometheus" or .kind == "Grafana" or .kind == "Alertmanager") | .kind' 'kubeproxy integrations must not install a monitoring backend'
+pass 'kubeproxy private metrics and measurement-only integrations'
 
 # Console HA and HTTPS.
 check_yq "$TMP/console-prod.yaml" 'select(.kind == "Deployment") | .spec.replicas >= 2' 'console has at least two replicas'

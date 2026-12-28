@@ -1,0 +1,31 @@
+{{- if and .Values.kubeproxy.enabled .Values.monitoring.networkPolicy.enabled }}
+{{- if or (not .Values.monitoring.networkPolicy.namespaceSelector.matchLabels) (not .Values.monitoring.networkPolicy.podSelector.matchLabels) }}
+{{- fail "monitoring.networkPolicy.namespaceSelector and podSelector matchLabels must both be non-empty" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "inari-server.kubeproxyMetricsName" . }}
+  labels:
+    {{- include "inari-server.kubeproxyMetricsLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "inari-server.kubeproxySelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Preserve kubectl and tunnel-agent traffic on the existing application port.
+    - ports:
+        - protocol: TCP
+          port: http
+    # Only the explicit external monitoring consumer may scrape metrics.
+    - from:
+        - namespaceSelector:
+            {{- toYaml .Values.monitoring.networkPolicy.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.monitoring.networkPolicy.podSelector | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.monitoring.metrics.port }}
+{{- end }}

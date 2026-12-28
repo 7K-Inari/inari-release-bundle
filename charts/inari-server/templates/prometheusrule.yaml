@@ -194,4 +194,17 @@ spec:
             query_id: query-agent-stream-availability
             summary: "Server-observed agent stream establishment availability is below 99.9 percent"
             state_semantics: "Independent component SLI; insufficient_data below 30 events and unknown when collection is absent"
+    {{- if .Values.kubeproxy.enabled }}
+    - name: inari-kubeproxy-measurement
+      rules:
+        - record: inari:kubeproxy_connection_open_duration_seconds:p95
+          expr: histogram_quantile(0.95, sum(rate(inari_kubeproxy_connection_open_duration_seconds_bucket{service_name="inari-kubeproxy"}[5m])) by (le))
+          labels: {query_id: query-kubeproxy-open-p95, evaluation: measurement_only, slo_id: kubectl-relay-measurement}
+        - record: inari:kubeproxy_connections_active:max
+          expr: max(inari_kubeproxy_connections_active{service_name="inari-kubeproxy"})
+          labels: {query_id: query-kubeproxy-active, evaluation: measurement_only, slo_id: kubectl-relay-measurement}
+        - record: inari:kubeproxy_tunnel_heartbeat_failures:rate5m
+          expr: sum(rate(inari_kubeproxy_tunnel_heartbeat_failures_total{service_name="inari-kubeproxy"}[5m]))
+          labels: {query_id: query-kubeproxy-heartbeat-rate, evaluation: measurement_only, slo_id: kubectl-relay-measurement}
+    {{- end }}
 {{- end }}

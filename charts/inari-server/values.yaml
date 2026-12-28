@@ -283,9 +283,11 @@ maintenance:
     olderThan: 720h
     batch: 500
 
+# Private server and kubeproxy telemetry integrations. Both services use these
+# same ports and opt-ins; no monitoring backend is installed by this chart.
 monitoring:
   metrics:
-    # Dedicated private listener, container port, and ClusterIP-only Service.
+    # Dedicated private listeners, container ports, and ClusterIP-only Services.
     port: 9090
   otlp:
     # Optional deployer-owned OTLP/HTTP destination. Empty disables export;
