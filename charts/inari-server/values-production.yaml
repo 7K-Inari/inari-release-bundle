@@ -1,5 +1,6 @@
 # Validated production starting point; credentials come from external Secrets.
 profile: production
+deploymentEnvironment: production
 replicaCount: 2
 strategy:
   rollingUpdate:
@@ -98,6 +99,14 @@ outbox:
     maxBatches: 4
 
 monitoring:
+  metrics:
+    port: 9090
+  otlp:
+    endpoint: ""
+  serviceMonitor:
+    enabled: false
+  networkPolicy:
+    enabled: false
   prometheusRule:
     enabled: true
     labels:

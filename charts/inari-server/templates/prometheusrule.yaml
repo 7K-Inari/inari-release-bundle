@@ -11,31 +11,187 @@ spec:
     - name: inari-server-delivery
       rules:
         - alert: InariOutboxOldestUndeliveredHigh
-          expr: inari_outbox_delivery_oldest_age_seconds > 30
+          expr: max(inari_outbox_delivery_oldest_age_seconds{service_name="inari-server"}) by (handler) > 30
           for: 2m
           labels: {severity: warning}
           annotations: {summary: "Inari has an undelivered event older than 30 seconds"}
         - alert: InariOutboxDeadLettersPresent
-          expr: increase(inari_outbox_delivery_outcomes_total{outcome="dead_letter"}[5m]) > 0
+          expr: increase(inari_outbox_delivery_outcomes_total{service_name="inari-server",outcome="dead_letter"}[5m]) > 0
           labels: {severity: critical}
           annotations: {summary: "Inari recorded an outbox dead letter"}
         - alert: InariOutboxReplayFailed
-          expr: increase(inari_outbox_replay_events_total{result="failed"}[5m]) > 0
+          expr: increase(inari_outbox_replay_events_total{service_name="inari-server",result="failed"}[5m]) > 0
           labels: {severity: critical}
           annotations: {summary: "Inari outbox replay failed"}
         - alert: InariAgentSessionRenewalFailing
-          expr: increase(inari_agent_session_renewal_operations_total{result="error"}[5m]) > 0
+          expr: increase(inari_agent_session_renewal_operations_total{service_name="inari-server",result="error"}[5m]) > 0
           for: 5m
           labels: {severity: critical}
           annotations: {summary: "Agent session renewal is failing"}
         - alert: InariAuthorizationReconciliationStale
-          expr: time() - inari_authz_reconciliation_last_success_timestamp_seconds > 120
+          expr: max(time() - inari_authz_reconciliation_last_success_timestamp_seconds{service_name="inari-server"}) > 120
           for: 2m
           labels: {severity: critical}
           annotations: {summary: "Authorization reconciliation has not succeeded recently"}
         - alert: InariDatabasePoolNearSaturation
-          expr: inari_db_pool_acquired_connections / inari_db_pool_max_connections > 0.85
+          expr: inari_db_pool_acquired_connections{service_name="inari-server"} / inari_db_pool_max_connections{service_name="inari-server"} > 0.85
           for: 5m
           labels: {severity: warning}
           annotations: {summary: "Inari database pool is near saturation"}
+    - name: inari-server-phase2-slis
+      rules:
+        - record: inari:agent_sessions_active:max
+          expr: max(inari_agent_sessions_active{service_name="inari-server"})
+          labels: {query_id: query-global-agent-sessions-max}
+        - alert: InariAgentCommandAvailabilityLow
+          expr: |
+            (
+              sum(rate(inari_agent_command_roundtrip_duration_seconds_count{service_name="inari-server",stage="total",result="success"}[5m])) by (operation) / sum(rate(inari_agent_command_roundtrip_duration_seconds_count{service_name="inari-server",stage="total",result=~"success|error"}[5m])) by (operation)
+            ) < 0.999
+            and
+            sum(rate(inari_agent_command_roundtrip_duration_seconds_count{service_name="inari-server",stage="total",result=~"success|error"}[5m])) by (operation) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: agent-control-availability
+            query_id: query-agent-command-availability
+            summary: "Command terminal-ACK availability is below 99.9 percent with sufficient samples"
+            state_semantics: "Independent command SLI; insufficient_data below 30 events and unknown when collection is absent"
+        - alert: InariAgentIngestionAvailabilityLow
+          expr: |
+            (
+              sum(rate(inari_agent_sync_duration_seconds_count{service_name="inari-server",scope="gateway",result="success"}[5m])) / sum(rate(inari_agent_sync_duration_seconds_count{service_name="inari-server",scope="gateway",result=~"success|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(inari_agent_sync_duration_seconds_count{service_name="inari-server",scope="gateway",result=~"success|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: agent-control-availability
+            query_id: query-agent-ingestion-availability
+            summary: "Gateway sync availability is below 99.9 percent with sufficient samples"
+            state_semantics: "Independent ingestion SLI; insufficient_data below 30 events and unknown when collection is absent"
+        - alert: InariAgentCommandRoundtripP95High
+          expr: |
+            (
+              histogram_quantile(0.95, sum(rate(inari_agent_command_roundtrip_duration_seconds_bucket{service_name="inari-server",stage="total"}[5m])) by (le, operation))
+            ) > 2
+            and
+            sum(rate(inari_agent_command_roundtrip_duration_seconds_count{service_name="inari-server",stage="total",result=~"success|error"}[5m])) by (operation) * 300 >= 30
+          for: 5m
+          labels: {severity: warning, technical_state: degraded}
+          annotations:
+            slo_id: command-ack-load-gate
+            query_id: query-command-ack-p95
+            summary: "Command total roundtrip p95 exceeds two seconds with sufficient samples"
+            state_semantics: "Histogram-bucket SLI only; no release or readiness verdict"
+        - alert: InariAgentCommandRoundtripP99High
+          expr: |
+            (
+              histogram_quantile(0.99, sum(rate(inari_agent_command_roundtrip_duration_seconds_bucket{service_name="inari-server",stage="total"}[5m])) by (le, operation))
+            ) > 5
+            and
+            sum(rate(inari_agent_command_roundtrip_duration_seconds_count{service_name="inari-server",stage="total",result=~"success|error"}[5m])) by (operation) * 300 >= 30
+          for: 5m
+          labels: {severity: warning, technical_state: degraded}
+          annotations:
+            slo_id: command-ack-load-gate
+            query_id: query-command-ack-p99
+            summary: "Command total roundtrip p99 exceeds five seconds with sufficient samples"
+            state_semantics: "Histogram-bucket SLI only; no release or readiness verdict"
+        - alert: InariAgentFleetResyncSlow
+          expr: |
+            (
+              sum(rate(inari_agent_sync_duration_seconds_bucket{service_name="inari-server",scope="gateway",le="300"}[5m])) / sum(rate(inari_agent_sync_duration_seconds_count{service_name="inari-server",scope="gateway"}[5m]))
+            ) < 1
+            and
+            sum(rate(inari_agent_sync_duration_seconds_count{service_name="inari-server",scope="gateway",result=~"success|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: warning, technical_state: degraded}
+          annotations:
+            slo_id: agent-reconnect-cold-start-gate
+            query_id: query-fleet-resync-max
+            summary: "A gateway fleet sync exceeded 300 seconds with sufficient samples"
+            state_semantics: "Gateway-only technical evidence; no HA or readiness verdict"
+        - alert: InariOutboxDeliveryP95High
+          expr: |
+            (
+              histogram_quantile(0.95, sum(rate(inari_outbox_delivery_duration_seconds_bucket{service_name="inari-server"}[5m])) by (le, handler))
+            ) > 10
+            and
+            sum(rate(inari_outbox_delivery_duration_seconds_count{service_name="inari-server",outcome=~"delivered|retry|dead_letter|outcome_lost"}[5m])) by (handler) * 300 >= 30
+          for: 5m
+          labels: {severity: warning, technical_state: degraded}
+          annotations:
+            slo_id: event-delivery-gate
+            query_id: query-event-delivery-p95
+            summary: "Outbox delivery p95 exceeds ten seconds by handler with sufficient samples"
+            state_semantics: "Histogram-bucket technical SLI; no release or readiness verdict"
+        - alert: InariOutboxDrainSlow
+          expr: max(inari_outbox_delivery_oldest_age_seconds{service_name="inari-server"}) by (handler) > 300
+          for: 2m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: event-delivery-gate
+            query_id: query-outbox-drain-max
+            summary: "Outbox oldest undelivered age exceeds the 300-second drain bound"
+            state_semantics: "Max-by-handler technical evidence; recovery verdict remains external"
+    - name: inari-server-phase1-slis
+      rules:
+        - alert: InariAPIAvailabilityLow
+          expr: |
+            (
+              sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_route!~"/healthz|/readyz|/metrics",result="success"}[5m])) / sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_route!~"/healthz|/readyz|/metrics",result=~"success|quality|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_route!~"/healthz|/readyz|/metrics",result=~"success|quality|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: rest-api-availability
+            query_id: query-api-availability
+            summary: "API real-request availability is below 99.9 percent with sufficient samples"
+            state_semantics: "Inactive below 30 valid events means insufficient_data, not healthy; absent collection is unknown"
+        - alert: InariAPIReadLatencyHigh
+          expr: |
+            (
+              histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name="inari-server",http_request_method="GET",http_route=~"/api/v1/.*"}[5m])) by (le))
+            ) > 0.5
+            and
+            sum(rate(http_server_request_duration_seconds_count{service_name="inari-server",http_request_method="GET",http_route=~"/api/v1/.*",result=~"success|quality|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: warning, technical_state: degraded}
+          annotations:
+            slo_id: api-read-latency-load-gate
+            query_id: query-api-read-p95
+            summary: "API read p95 exceeds the existing 500ms load gate with sufficient samples"
+            state_semantics: "Technical SLI only; no rolling-SLO or production-readiness verdict"
+        - alert: InariAgentRegistrationAvailabilityLow
+          expr: |
+            (
+              sum(rate(inari_agent_registration_events_total{service_name="inari-server",result="success"}[5m])) / sum(rate(inari_agent_registration_events_total{service_name="inari-server",result=~"success|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(inari_agent_registration_events_total{service_name="inari-server",result=~"success|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: agent-control-availability
+            query_id: query-agent-registration-availability
+            summary: "Server-observed agent registration availability is below 99.9 percent"
+            state_semantics: "Independent component SLI; insufficient_data below 30 events and unknown when collection is absent"
+        - alert: InariAgentStreamAvailabilityLow
+          expr: |
+            (
+              sum(rate(inari_agent_stream_establish_events_total{service_name="inari-server",result="success"}[5m])) / sum(rate(inari_agent_stream_establish_events_total{service_name="inari-server",result=~"success|error"}[5m]))
+            ) < 0.999
+            and
+            sum(rate(inari_agent_stream_establish_events_total{service_name="inari-server",result=~"success|error"}[5m])) * 300 >= 30
+          for: 5m
+          labels: {severity: critical, technical_state: degraded}
+          annotations:
+            slo_id: agent-control-availability
+            query_id: query-agent-stream-availability
+            summary: "Server-observed agent stream establishment availability is below 99.9 percent"
+            state_semantics: "Independent component SLI; insufficient_data below 30 events and unknown when collection is absent"
 {{- end }}
