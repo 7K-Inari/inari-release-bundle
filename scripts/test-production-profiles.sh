@@ -130,6 +130,14 @@ render inari-server charts/inari-server "$TMP/server-lb-values.yaml" "$TMP/serve
 check_yq "$TMP/server-lb.yaml" 'select(.kind == "Service" and .metadata.name == "inari-server-metrics") | .spec.type == "ClusterIP"' 'application LoadBalancer cannot expose the separate metrics Service'
 fail_if_yq_match "$TMP/server-lb.yaml" 'select(.kind == "HTTPRoute").spec.rules[].backendRefs[] | select(.port == 9090 or .name == "inari-server-metrics") | .name' 'LoadBalancer and catch-all routes must preserve metrics isolation'
 
+# A maximum-length Helm release name must not truncate the metrics Service to
+# the existing kubeproxy application Service name.
+long_release="inari-server-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+render "$long_release" charts/inari-server charts/inari-server/values-dev.yaml "$TMP/server-long-name.yaml"
+if [[ "$(yq eval-all -r '[select(.kind == "Service") | .metadata.name] | length == (unique | length)' "$TMP/server-long-name.yaml")" != true ]]; then
+  fail 'long release name creates duplicate Service names'
+fi
+
 yq '.monitoring.serviceMonitor.enabled = true | .monitoring.networkPolicy.enabled = true | .monitoring.networkPolicy.namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "monitoring" | .monitoring.networkPolicy.podSelector.matchLabels."app.kubernetes.io/name" = "prometheus" | .monitoring.otlp.endpoint = "http://otel-example:4318"' charts/inari-server/values-dev.yaml > "$TMP/server-metrics-opt-in-values.yaml"
 render inari-server charts/inari-server "$TMP/server-metrics-opt-in-values.yaml" "$TMP/server-metrics-opt-in.yaml"
 check_yq "$TMP/server-metrics-opt-in.yaml" 'select(.kind == "ServiceMonitor") | .spec.selector.matchLabels."app.kubernetes.io/component" == "metrics" and .spec.endpoints[0].port == "metrics" and .spec.endpoints[0].path == "/metrics"' 'opt-in ServiceMonitor scrapes only the metrics Service'

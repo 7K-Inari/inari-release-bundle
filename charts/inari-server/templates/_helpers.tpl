@@ -122,7 +122,7 @@ app.kubernetes.io/component: inari-kubeproxy
 {{- end }}
 
 {{- define "inari-server.kubeproxyMetricsName" -}}
-{{- printf "%s-metrics" (include "inari-server.kubeproxyName" .) | trunc 63 | trimSuffix "-" }}
+{{- printf "%s-kubeproxy-metrics" (include "inari-server.fullname" . | trunc 45 | trimSuffix "-") | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{- define "inari-server.kubeproxyMetricsSelectorLabels" -}}
