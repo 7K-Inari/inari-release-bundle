@@ -306,6 +306,14 @@ if selected R4; then
   mkdir "$case_dir/out"
   : > "$TMP/backup-ops.log"
   OPS_LOG="$TMP/backup-ops.log" "$case_dir/backup.sh" "$case_dir/out" >/dev/null
+  while read -r job_name _; do
+    case "$job_name" in
+      backup-*)
+        [[ "$job_name" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]] \
+          || fail "operations Job name is not RFC1123 compliant: $job_name"
+        ;;
+    esac
+  done < "$TMP/backup-ops.log"
   grep -q 'name=inari' "$TMP/backup-ops.log" || fail "store export does not use server-side name filtering"
   grep -q 'continuation_token=stores-next' "$TMP/backup-ops.log" || fail "store continuation page was not requested"
   grep -q 'continuation_token=models-next' "$TMP/backup-ops.log" || fail "model continuation page was not requested"
