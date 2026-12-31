@@ -80,6 +80,12 @@ if path == "/admin/realms/master/clients" and method == "GET":
     if query.get("clientId", [""])[0] == "inari-keycloak-provisioner":
         respond([{"id": "provisioner-client-uuid"}])
     respond([])
+if path == "/admin/realms/inari/clients/admin-client-uuid" and method == "GET":
+    respond(state["client"])
+if path == "/admin/realms/inari/clients/admin-client-uuid" and method == "PUT":
+    state["client"] = json.loads(data)
+    save()
+    respond(status=204)
 if path == "/admin/realms/inari/clients/admin-client-uuid/service-account-user" and method == "GET":
     respond({"id": "sa-admin"})
 if path == "/admin/realms/master/clients/provisioner-client-uuid/service-account-user" and method == "GET":
