@@ -34,6 +34,7 @@ export FAKE_CALLS="$TMP/calls.json"
 export KC_BASE="http://fake-keycloak"
 export KC_LOGIN_THEME="inari"
 export ADMIN_CLIENT_ID="inari-platform-admin"
+export ADMIN_CLIENT_SECRET="inari-dev-admin-client"
 export KC_ADMIN_USER="fake-admin"
 export KC_ADMIN_PASSWORD="fake-password"
 export PROV_CLIENT_ID="inari-keycloak-provisioner"
@@ -67,6 +68,7 @@ make_state() { # normal|missing-required
        client:{account:[{id:"profile-id",name:"view-profile"}]}}},
       {id:"provisioner-manage-events-id",name:"manage-events",composite:false}
     ],
+    client:{id:"admin-client-uuid",clientId:"inari-platform-admin",secret:"stale-secret",serviceAccountsEnabled:true},
     deleted:{}
   }' > "$FAKE_STATE"
   printf '[]\n' > "$FAKE_CALLS"
@@ -90,6 +92,8 @@ assert_jq '(.deleted.provisionerMappings | sort) == (["default-roles-master","ma
   "provisioner revocation must remove exactly non-create-realm mappings"
 assert_jq '.organizations == [{id:"platform",alias:"platform"},{id:"acme",alias:"acme"}]' "$FAKE_STATE" \
   "organizations must remain unchanged"
+assert_jq '.client.secret == "inari-dev-admin-client" and .client.clientId == "inari-platform-admin" and .client.serviceAccountsEnabled == true' "$FAKE_STATE" \
+  "existing client secret must converge with read-back while preserving the full client representation"
 assert_jq 'map(select(.method == "DELETE" and (.path | contains("sa-provisioner")))) | length == 1' "$FAKE_CALLS" \
   "provisioner stale roles must be revoked in one structured DELETE"
 assert_jq '(.[] | select(.method == "DELETE" and (.path | contains("sa-provisioner"))) | .payload[] | select(.name == "default-roles-master") | .composite) == true' "$FAKE_CALLS" \

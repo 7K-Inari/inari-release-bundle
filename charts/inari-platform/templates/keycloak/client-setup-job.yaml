@@ -43,6 +43,11 @@ spec:
               value: {{ include "platform-config.keycloakBaseUrl" . | quote }}
             - name: ADMIN_CLIENT_ID
               value: {{ .Values.keycloak.adminClient.clientId | quote }}
+            - name: ADMIN_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: inari-keycloak-admin
+                  key: client-secret
             - name: KC_LOGIN_THEME
               value: {{ include "platform-config.keycloakLoginTheme" . | quote }}
             - name: KC_ADMIN_USER
@@ -107,6 +112,23 @@ spec:
 
               CLIENT_UUID=$(curl -sS "$KC_BASE/admin/realms/inari/clients?clientId=$ADMIN_CLIENT_ID" -H "$AUTH" | json_id)
               [ -n "$CLIENT_UUID" ] || { echo "client '$ADMIN_CLIENT_ID' not found in realm 'inari'" >&2; exit 1; }
+
+              # Realm import is create-only. Converge an existing client's
+              # credential without replacing any other field or logging it.
+              CLIENT_JSON=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari/clients/$CLIENT_UUID" -H "$AUTH")
+              if ! printf '%s' "$CLIENT_JSON" | jq -e --arg secret "$ADMIN_CLIENT_SECRET" '.secret == $secret' >/dev/null; then
+                UPDATED_CLIENT=$(printf '%s' "$CLIENT_JSON" | jq --arg secret "$ADMIN_CLIENT_SECRET" '.secret = $secret')
+                code=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X PUT \
+                  "$KC_BASE/admin/realms/inari/clients/$CLIENT_UUID" -H "$AUTH" -H 'Content-Type: application/json' \
+                  -d "$UPDATED_CLIENT")
+                [ "$code" = "204" ] || { echo "existing client secret update failed (HTTP $code)" >&2; exit 1; }
+                READBACK=$(curl -fsS --max-time 15 "$KC_BASE/admin/realms/inari/clients/$CLIENT_UUID" -H "$AUTH")
+                printf '%s' "$READBACK" | jq -e --arg secret "$ADMIN_CLIENT_SECRET" '.secret == $secret' >/dev/null \
+                  || { echo "client secret read-back mismatch" >&2; exit 1; }
+                echo "existing client secret converged"
+              else
+                echo "existing client secret already converged"
+              fi
               SA_USER=$(curl -sS "$KC_BASE/admin/realms/inari/clients/$CLIENT_UUID/service-account-user" -H "$AUTH" | json_id)
               RM_UUID=$(curl -sS "$KC_BASE/admin/realms/inari/clients?clientId=realm-management" -H "$AUTH" | json_id)
               # Granular organization/user/client/group roles cover group administration.
