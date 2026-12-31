@@ -8,7 +8,7 @@ source "$SCRIPT_DIR/lib/common.sh"
 
 require kubectl jq tar
 OUT_DIR="${1:-${BACKUP_DIR:-./backups}}"
-STARTED="$(date -u +%Y%m%dT%H%M%SZ)"
+STARTED="$(date -u +%Y%m%dT%H%M%SZ | tr '[:upper:]' '[:lower:]')"
 WORK="$(mktemp -d)/inari-backup-$STARTED"
 mkdir -p "$WORK/postgres" "$WORK/keycloak" "$WORK/openfga" "$OUT_DIR"
 chmod 700 "$WORK" "$OUT_DIR"
