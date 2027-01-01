@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.0-rc.7](https://github.com/7K-Inari/inari-release-bundle/compare/inari-console-v0.6.0-rc.6...inari-console-v0.6.0-rc.7) (2027-01-01)
+
+
+### Features
+
+* enforce production deployment profiles ([#255](https://github.com/7K-Inari/inari-release-bundle/issues/255)) ([ba6c206](https://github.com/7K-Inari/inari-release-bundle/commit/ba6c206e2f39ca02f6ef71a848e253933aa9d412))
+
+
+### Bug Fixes
+
+* **charts:** avoid two-node rollout surge deadlocks ([9637f5f](https://github.com/7K-Inari/inari-release-bundle/commit/9637f5fc66b55adcebd2573f695cbff2e672ac50))
+* **charts:** avoid two-node rollout surge deadlocks ([4778915](https://github.com/7K-Inari/inari-release-bundle/commit/47789151b47af6cb00da96604bb308b749b571e8))
+* **charts:** avoid two-node rollout surge deadlocks ([#263](https://github.com/7K-Inari/inari-release-bundle/issues/263)) ([9637f5f](https://github.com/7K-Inari/inari-release-bundle/commit/9637f5fc66b55adcebd2573f695cbff2e672ac50))
+* **charts:** render valid required pod anti-affinity ([af0378d](https://github.com/7K-Inari/inari-release-bundle/commit/af0378dc7bdbb2d3f71d26d3b940e04b8457c536))
+* **charts:** render valid required pod anti-affinity ([4504768](https://github.com/7K-Inari/inari-release-bundle/commit/450476830a7811553758b836595c115241f9c01f))
+* **charts:** render valid required pod anti-affinity ([#261](https://github.com/7K-Inari/inari-release-bundle/issues/261)) ([af0378d](https://github.com/7K-Inari/inari-release-bundle/commit/af0378dc7bdbb2d3f71d26d3b940e04b8457c536))
+* **inari-console:** refresh stable release v2.3.0 ([7b0aeb6](https://github.com/7K-Inari/inari-release-bundle/commit/7b0aeb6796fced5d4054da80789d9c85baece0fe))
+* **inari-console:** refresh stable release v2.4.1 ([f380ce2](https://github.com/7K-Inari/inari-release-bundle/commit/f380ce2085b58d6c4c5b813cfeec39235f207a9a))
+* **inari-console:** refresh stable release v2.5.0 ([5f171bc](https://github.com/7K-Inari/inari-release-bundle/commit/5f171bc8e1a26721d2d7aac9cd499b25167003fc))
+* **inari-console:** refresh stable release v3.0.0 ([791cca9](https://github.com/7K-Inari/inari-release-bundle/commit/791cca97b2528d6e1b139e112f277f1b31b46b6c))
+
 ## [0.6.0-rc.6](https://github.com/7K-Inari/inari-release-bundle/compare/inari-console-v0.6.0-rc.5...inari-console-v0.6.0-rc.6) (2026-12-17)
 
 
